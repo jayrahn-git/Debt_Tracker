@@ -437,6 +437,26 @@
   }
 
   /* ---------- views ---------- */
+  // Sticky tab row at the top of a view: each tab shows its group of cards. The first tab opens by default.
+  const subTab = {};
+  const tabOf = (key, items) => (items.some(([id]) => id === subTab[key]) ? subTab[key] : items[0][0]);
+  const subnav = (key, items) => `<nav class="subnav" aria-label="Sections" data-tabkey="${key}"><div class="subnav-in" role="tablist">${items.map(([id, label]) => `<button type="button" role="tab" data-tab="${id}" aria-selected="${tabOf(key, items) === id}">${label}</button>`).join('')}</div></nav>`;
+  const paneOpen = (key, items, id) => `<div class="tabpane" role="tabpanel" data-pane="${id}"${tabOf(key, items) === id ? '' : ' hidden'}>`;
+  const SET_TABS = [['debts', 'Debts'], ['categories', 'Categories'], ['sync', 'Sync']];
+  const INP_TABS = [['recurring', 'Recurring'], ['onetime', 'One-time'], ['addnew', 'Add new']];
+  const FC_TABS = [['cashfc', 'Forecast'], ['avail', 'Sugg. paydown'], ['upcoming', 'Upcoming activity']];
+  function bindSubnav() {
+    const nav = app.querySelector('.subnav');
+    if (!nav) return;
+    nav.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
+      subTab[nav.dataset.tabkey] = b.dataset.tab;
+      nav.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+      app.querySelectorAll('[data-pane]').forEach((p) => { p.hidden = p.dataset.pane !== b.dataset.tab; });
+      const top = nav.getBoundingClientRect().top + window.scrollY;
+      if (window.scrollY > top) window.scrollTo(0, top);
+    });
+  }
+
   function viewHome() {
     const t = todayStr();
     if (!state.debts.length) {
@@ -469,6 +489,7 @@
         ${cashTile()}
         ${interestTile()}
       </section>
+      ${incomeVsExpensesCard()}
       ${next14Tile()}
       ${pieCard()}
       ${debtsCard()}`;
@@ -780,7 +801,9 @@
     };
     return `
       <header class="page"><div class="stack"><h1>Inputs</h1><span class="sub">Recurring items post themselves. Enter one-time amounts below.</span></div></header>
-      <section class="card" style="gap:2px">
+      ${subnav('inputs', INP_TABS)}
+      ${paneOpen('inputs', INP_TABS, 'recurring')}
+      <section class="card" style="gap:2px" id="recurring">
         <div class="between" style="align-items:baseline;margin-bottom:6px"><h2>Recurring</h2><span class="small">tap to edit</span></div>
         <span class="small" style="margin-bottom:4px">No posting needed. These amounts are used everywhere: Home averages, payoff timeline and (when Forecast is on) the cash forecast on the Forecast tab.</span>
         ${recs.length ? '<span class="small" style="font-size:11px;margin-bottom:4px">Sorted: forecast first · income before expenses · by category</span>' : ''}
@@ -788,14 +811,19 @@
         <div class="between" style="padding:10px 12px;margin-top:6px;border-radius:12px;background:var(--field);font-size:13px"><span style="color:var(--muted)">Net recurring per month</span><b style="font-size:15px">${net >= 0 ? '+' : '−'}${money0(Math.abs(net))}</b></div>`
         : '<p class="small" style="margin:6px 0 0">No recurring items yet. Add one below with <b>Recurring</b> selected (e.g. Salary every 2 weeks, or House Rent monthly), or tap ⟩ on a one-time card to switch it.</p>'}
       </section>
-      <div class="stack" style="gap:2px;margin-top:6px"><h2 style="margin:0;font-size:16px;font-weight:900">One-time</h2><span class="small">Each Submit records a posting in All activity. With Forecast on, postings dated after today count in Strategy on that exact date.</span></div>
+      </div>
+      ${paneOpen('inputs', INP_TABS, 'onetime')}
+      <div class="stack" style="gap:2px;margin-top:6px" id="onetime"><h2 style="margin:0;font-size:16px;font-weight:900">One-time</h2><span class="small">Each Submit records a posting in All activity. With Forecast on, postings dated after today count in Strategy on that exact date.</span></div>
       ${onces.map(onceCard).join('')}
-      <section class="card dashed">
+      </div>
+      ${paneOpen('inputs', INP_TABS, 'addnew')}
+      <section class="card dashed" id="addnew">
         <div class="row"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><h2>Add New Item</h2></div>
         <div data-ncform style="display:flex;flex-direction:column;gap:10px">${catFields('nc', ncForm, true)}</div>
         <span class="small" data-ncnote style="color:#FFD88A">${ncNote(ncForm)}</span>
         <button class="btn block" data-newcat>Submit</button>
       </section>
+      </div>
       <section class="card">
         <div class="head"><h2>Recent postings</h2><a href="#payments/history" style="font-size:13px">All activity</a></div>
         ${recent.length ? `<ul class="list">${recent.map((e) => `<li><span>${esc(entryLabel(e))} ${e.date > t ? SCHED : ''}<br><span class="small">${fmtDate(e.date)}</span></span><b>${signed(e)}</b></li>`).join('')}</ul>` : '<p class="small" style="margin:0">Nothing recorded yet.</p>'}
@@ -1160,30 +1188,38 @@
     const list = [...state.debts].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
     return `
       <header class="page"><div class="stack"><h1>Settings</h1><span class="sub">Your debts and data</span></div></header>
+      ${subnav('settings', SET_TABS)}
       ${backupBanner()}
+      ${paneOpen('settings', SET_TABS, 'debts')}
+      <section class="card" style="gap:4px" id="debts">
+        <div class="between" style="align-items:baseline"><h2>Your debts</h2><span class="small">A–Z · tap to edit</span></div>
+        <span class="small" style="margin-bottom:4px">Owed = current balance after recorded payments and interest. Min. pmt and due day drive the minimums and the cash forecast.</span>
+        ${list.length ? `
+        <div class="dm-row dm-head lbl" aria-hidden="true"><span>Debt</span><span class="r">APR</span><span class="r">Owed</span><span class="r">Min.</span><span class="r">Due</span><span></span></div>
+        <ul style="list-style:none;margin:0;padding:0">${list.map((d) => {
+          const closed = !isOpen(d, t);
+          return `<li><button class="dm-row" data-editdebt="${d.id}" aria-label="Edit ${esc(d.name)}">
+            <span class="stack" style="gap:3px;min-width:0"><b>${esc(d.name)}</b>${d.autoPay ? '<span><span class="tag income" style="font-size:10px;padding:2px 6px">AUTO-PAY</span></span>' : ''}<span class="small" style="font-size:11px">${minRuleText(d)}<br>Updated ${fmtShort(d.updatedAt || d.asOf)}</span></span>
+            <span class="r">${d.apr}%</span>
+            <b class="r">${closed ? '<span class="good">Paid off</span>' : money0(debtBalanceAt(d, t))}</b>
+            <b class="r">${closed ? '—' : money0(debtMin(d))}</b>
+            <span class="r">${d.dueDay ? ordinal(d.dueDay) : '—'}</span>
+            ${CHEV}
+          </button></li>`;
+        }).join('')}</ul>
+        <div class="dm-row dm-total"><b>Total</b><span></span><b class="r">${money0(totalBalanceAt(t))}</b><b class="r">${money0(totalMin())}</b><span></span><span></span></div>
+        <div class="between" style="padding:10px 12px;margin-top:6px;border-radius:12px;background:var(--field);font-size:14px"><span style="color:var(--muted)">Starting debt (total of entered balances)</span><b style="font-size:16px">${money0(startingDebt())}</b></div>`
+        : '<p class="small" style="margin:0">No debts yet. Add your first one below.</p>'}
+      </section>
+
       <section class="card" id="add-debt">
         <div class="stack"><h2>Add a debt</h2><span class="small">Enter the balance with the date it was taken (e.g. from a statement). Interest is added monthly from that date.</span></div>
         <div data-form>${debtFields('nd', addForm)}</div>
         <span class="small">Min. pmt: a fixed $ amount, or a % of the current balance with an optional floor (e.g. 2% or $35, whichever is higher). Due day and Min. pmt drive the minimums and cash forecast on Strategy.</span>
         <button class="btn block" data-adddebt>Add debt &amp; recalculate</button>
       </section>
-      <section class="card" style="gap:4px">
-        <div class="between" style="align-items:baseline;margin-bottom:4px"><h2>Your debts</h2><span class="small">A–Z · tap to edit</span></div>
-        ${list.length ? `
-        <div class="debt-head lbl" aria-hidden="true"><span>Debt</span><span class="r">Owed now</span><span class="r">Last updated</span><span></span></div>
-        <ul style="list-style:none;margin:0;padding:0">${list.map((d) => {
-          const closed = d.paidOff && d.paidOff <= t;
-          return `<li><button class="debt-row" data-editdebt="${d.id}" aria-label="Edit ${esc(d.name)}">
-            <span class="stack" style="gap:2px;min-width:0"><span><b>${esc(d.name)}</b>${d.autoPay ? ' <span class="tag income" style="font-size:10px;padding:2px 6px">AUTO-PAY</span>' : ''}</span><span class="small" style="font-size:11px">${d.apr}% APR · ${minRuleText(d)}${d.dueDay ? ` · due ${ordinal(d.dueDay)}` : ''}</span></span>
-            <b class="r">${closed ? '<span class="good">Paid off</span>' : money0(debtBalanceAt(d, t))}</b>
-            <span class="r small" style="font-size:13px">${fmtDate(d.updatedAt || d.asOf)}</span>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#C9D0F0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-          </button></li>`;
-        }).join('')}</ul>
-        <div class="between" style="padding:10px 12px;margin-top:6px;border-radius:12px;background:var(--field);font-size:14px"><span style="color:var(--muted)">Starting debt (total of entered balances)</span><b style="font-size:16px">${money0(startingDebt())}</b></div>`
-        : '<p class="small" style="margin:0">No debts yet. Add your first one above.</p>'}
-      </section>
-
+      </div>
+      ${paneOpen('settings', SET_TABS, 'categories')}
       <section class="card" style="gap:6px" id="categories">
         <div class="between" style="align-items:baseline"><h2>Categories</h2><span class="small">A–Z · tap to rename</span></div>
         <span class="small">Group your Inputs items for the Home charts. Pick one for each item on Inputs.</span>
@@ -1196,6 +1232,8 @@
         <span class="small" style="font-size:11px">Deleting a category moves its items to Uncategorized.</span>
       </section>
 
+      </div>
+      ${paneOpen('settings', SET_TABS, 'sync')}
       ${syncCard()}
 
       <section class="card">
@@ -1210,7 +1248,8 @@
         <span class="small">Deletes all debts, entries and settings from this device. Export a backup first if you might need it.</span>
         <button class="btn-danger block" data-erase>Erase all data</button>
         <span class="small" id="persist-note"></span>
-      </section>`;
+      </section>
+      </div>`;
   }
   function bindSettings() {
     const formEl = app.querySelector('[data-form]');
@@ -1444,12 +1483,15 @@
   const cashStart = () => state.cash.bank - (state.cash.revolving || 0);
 
   let calMonth = null; // 'YYYY-MM' shown in the calendar
-  let calSel = null;   // selected day
+  let calSel = null;   // range start
+  let calEnd = null;   // range end
+  let calPick = false; // waiting for the second click
   let cfWeeks = 8;     // cash flow chart range
   function calendarCard(f) {
     const t = todayStr();
     if (!calMonth) calMonth = monthKey(t);
-    if (!calSel || monthKey(calSel) !== calMonth) calSel = fcOk(f) && monthKey(f.end) === calMonth ? f.end : calMonth === monthKey(t) ? t : `${calMonth}-01`;
+    if (!calSel) { calSel = fcOk(f) && monthKey(f.end) === calMonth ? f.end : calMonth === monthKey(t) ? t : `${calMonth}-01`; calEnd = calSel; calPick = false; }
+    const rEnd = calEnd || calSel;
     const first = `${calMonth}-01`, last = lastDayOfMonth(calMonth);
     const ev = cashEvents(addDays(first, -1), last, f);
     const byDay = {};
@@ -1459,23 +1501,29 @@
     for (let d = first; d <= last; d = addDays(d, 1)) {
       const evs = byDay[d] || [];
       const kinds = [...new Set(evs.map((e) => e.kind))];
-      const cls = ['cal-day', d < t ? 'past' : '', d === t ? 'today' : '', d === calSel ? 'sel' : ''].join(' ');
+      const ends = d === calSel || d === rEnd, inside = d > calSel && d < rEnd;
+      const cls = ['cal-day', d < t ? 'past' : '', d === t ? 'today' : '', ends ? 'sel' : '', inside ? 'inrange' : '', d === calSel && rEnd > calSel ? 'rs' : '', d === rEnd && rEnd > calSel ? 're' : ''].join(' ');
       const lbl = `${fmtDate(d)}${evs.length ? ': ' + evs.map((e) => `${e.name} ${sgn0(e.amount)}`).join(', ') : ''}`;
-      cells += `<button class="${cls}" data-calday="${d}" aria-pressed="${d === calSel}" aria-label="${esc(lbl)}"><span>${Number(d.slice(8))}</span><span class="dots">${kinds.map((k) => `<i style="background:${DOTC[k]}"></i>`).join('')}</span></button>`;
+      cells += `<button class="${cls}" data-calday="${d}" aria-pressed="${ends || inside}" aria-label="${esc(lbl)}"><span>${Number(d.slice(8))}</span><span class="dots">${kinds.map((k) => `<i style="background:${DOTC[k]}"></i>`).join('')}</span></button>`;
     }
-    const sel = byDay[calSel] || [];
-    const balAfter = fcOk(f) && calSel >= f.start ? cashStart() + sum(cashEvents(f.start, calSel, f).map((e) => e.amount)) : null;
-    const dname = new Date(calSel + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+    const one = rEnd === calSel;
+    const sel = cashEvents(addDays(calSel, -1), rEnd, f);
+    const balAfter = fcOk(f) && rEnd >= f.start ? cashStart() + sum(cashEvents(f.start, rEnd, f).map((e) => e.amount)) : null;
+    const dname = (d) => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    const rangeTxt = calPick ? `${fmtDate(calSel)} to <span style="color:#FFD88A">tap an end date</span>` : `${fmtDate(calSel)} to ${fmtDate(rEnd)}`;
+    const tin = sum(sel.filter((e) => e.amount > 0).map((e) => e.amount)), tout = -sum(sel.filter((e) => e.amount < 0).map((e) => e.amount));
+    let lastD = null;
+    const rows = sel.map((e) => { const h = !one && e.date !== lastD ? `<li class="cal-dayhead">${dname(e.date)}</li>` : ''; lastD = e.date; return `${h}<li><span class="row" style="gap:8px"><i class="dot" style="background:${DOTC[e.kind]}"></i>${esc(e.name)}</span><b class="${e.amount > 0 ? 'good' : ''}">${sgn0(e.amount)}</b></li>`; }).join('');
     const arrow = (dir) => `<button class="cal-nav" data-calnav="${dir}" aria-label="${dir < 0 ? 'Previous' : 'Next'} month"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${dir < 0 ? 'm15 6-6 6 6 6' : 'm9 6 6 6-6 6'}"/></svg></button>`;
     return `
-      <section class="card">
-        <div class="stack"><h2>Upcoming activity</h2><span class="small">Forecast items, minimums${fcOk(f) ? ' and the suggested paydown' : ''}</span></div>
+      <section class="card" id="upcoming">
+        <div class="stack"><h2>Upcoming activity</h2><span class="small">Forecast items, minimums${fcOk(f) ? ' and the suggested paydown' : ''}. Tap a start day, then an end day.</span><b class="cal-range" aria-live="polite">${rangeTxt}</b></div>
         <div class="between">${arrow(-1)}<b style="font-size:15px">${monthLabel(calMonth, true)}</b>${arrow(1)}</div>
         <div class="cal" role="group" aria-label="${monthLabel(calMonth, true)}">${'SMTWTFS'.split('').map((x) => `<span class="dow">${x}</span>`).join('')}${cells}</div>
         <div class="row small" style="gap:12px;flex-wrap:wrap;font-size:11px">${[['Income', 'inc'], ['Expense', 'exp'], ['Minimum', 'min'], ['Paydown', 'pay']].map(([l, k]) => `<span class="row" style="gap:5px"><i class="dot" style="background:${DOTC[k]}"></i>${l}</span>`).join('')}</div>
         <div class="stack" style="gap:0;padding:10px 12px;border-radius:12px;background:var(--field)">
-          <div class="between" style="align-items:baseline;margin-bottom:4px"><b style="font-size:14px">${dname}</b>${balAfter != null ? `<span class="small">Bank after: ${money0(balAfter)}</span>` : ''}</div>
-          ${sel.length ? `<ul class="list">${sel.map((e) => `<li><span class="row" style="gap:8px"><i class="dot" style="background:${DOTC[e.kind]}"></i>${esc(e.name)}</span><b class="${e.amount > 0 ? 'good' : ''}">${sgn0(e.amount)}</b></li>`).join('')}</ul>` : '<span class="small">Nothing scheduled.</span>'}
+          <div class="between" style="align-items:baseline;margin-bottom:4px"><b style="font-size:14px">${one ? dname(calSel) : `${dname(calSel)} – ${dname(rEnd)}`}</b>${balAfter != null ? `<span class="small">Bank after: ${money0(balAfter)}</span>` : ''}</div>
+          ${sel.length ? `<ul class="list">${rows}</ul>${one ? '' : `<div class="between small" style="padding-top:8px;border-top:1px solid var(--line);font-size:13px"><span>In <b class="good">+${money0(tin)}</b> · Out <b style="color:#fff">−${money0(tout)}</b></span><span>Net <b style="color:#fff">${sgn0(tin - tout)}</b></span></div>`}` : '<span class="small">Nothing scheduled.</span>'}
         </div>
       </section>`;
   }
@@ -1925,15 +1973,15 @@
     const wfl = (sec, label, sub, amt, cls = '') => `<a class="wf-link" href="#strategy/inputs?${sec}" aria-label="${esc(label)}: ${esc(amt)}. See what feeds it"><span style="flex:1"><u>${label}</u><br><span class="small">${sub}</span></span><b style="white-space:nowrap;${cls}">${amt}</b>${CHEV.replace('#C9D0F0', '#4A5275')}</a>`;
     const neg = (n) => `−${money0(n)}`;
     let result = '';
-    if (f.need) result = `<section class="card"><h2>Available for paydown</h2><p class="small" style="margin:0">Enter the ${f.need.join(', ')} above to see how much you can pay down.</p></section>`;
-    else if (f.error) result = `<section class="card"><h2>Available for paydown</h2><p class="small" style="margin:0">${f.error}</p></section>`;
+    if (f.need) result = `<section class="card" id="avail"><h2>Available for paydown</h2><p class="small" style="margin:0">Enter the ${f.need.join(', ')} above to see how much you can pay down.</p></section>`;
+    else if (f.error) result = `<section class="card" id="avail"><h2>Available for paydown</h2><p class="small" style="margin:0">${f.error}</p></section>`;
     else {
       const names = (evs) => evs.map((e) => `${esc(e.name)} ${fmtDate(e.date).slice(0, 5)}`).join(', ');
       const preNames = f.preMins.map((e) => `${esc(e.debt.name)} ${fmtDate(e.date).slice(0, 5)}`).join(', ');
       const order = s === 'snowball' ? 'Snowball: smallest balance first' : 'Avalanche: highest APR first';
       const onceSum = sum(f.once.map((e) => e.amount));
       result = `
-      <section class="card light" style="gap:4px">
+      <section class="card light" style="gap:4px" id="avail">
         <span class="lbl">Available for paydown on ${fmtDate(f.end)}</span>
         <span class="big" style="margin:2px 0 0">${money0(f.available)}</span>
         <span class="small" style="margin-bottom:6px">Tap a forecast line to see what feeds it.</span>
@@ -1960,16 +2008,10 @@
       </section>`;
     }
     return `
-      <header class="page"><div class="stack"><h1>Forecast</h1><span class="sub">Minimums, cash forecast and your next paydown</span></div></header>
-      <section class="card">
-        <div class="stack"><h2>Monthly minimum payments</h2><span class="small">From each debt’s Min. pmt and due day in <a href="#settings">Settings</a>. Owed = current balance after recorded payments and interest.</span></div>
-        ${open.length ? `<table class="t" style="font-size:14px"><thead><tr><th>Debt</th><th>APR</th><th>Owed</th><th>Min.</th><th>Due</th></tr></thead><tbody>
-          ${open.map((d) => `<tr><td><b>${esc(d.name)}</b><br><span class="small" style="font-size:11px">${minRuleText(d)}</span></td><td>${d.apr}%</td><td>${money0(debtBalanceAt(d, t))}</td><td><b>${money0(debtMin(d))}</b></td><td>${d.dueDay ? ordinal(d.dueDay) : '—'}</td></tr>`).join('')}
-          <tr style="border-top:2px solid rgba(255,255,255,.5)"><td><b>Total</b></td><td></td><td><b>${money0(sum(open.map((d) => debtBalanceAt(d, t))))}</b></td><td><b>${money0(totalMin())}</b></td><td></td></tr>
-        </tbody></table>` : '<p class="small" style="margin:0">No open debts. Add them in Settings.</p>'}
-      </section>
-
-      <section class="card">
+      <header class="page"><div class="stack"><h1>Forecast</h1><span class="sub">Cash forecast and your next paydown</span></div></header>
+      ${subnav('strategy', FC_TABS)}
+      ${paneOpen('strategy', FC_TABS, 'cashfc')}
+      <section class="card" id="cashfc">
         <div class="stack"><h2>Cash forecast</h2><span class="small">Finds how much you can put toward debt on your next paydown date without dropping below your reserve.</span></div>
         <div class="stack"><label class="f" for="cf-pd">Estimated paydown date</label><div class="fld"><input id="cf-pd" type="date" value="${esc(c.paydownDate)}"></div></div>
         <div class="grid2" style="gap:8px">
@@ -1984,7 +2026,11 @@
         <span class="small" style="margin-top:-2px">Also saves a balance snapshot for the bank “as of” date (replaces one already saved that day).</span>
         <a class="link-btn inner" href="#strategy/snapshots"><span class="row" style="gap:10px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3 2"/></svg>Balance snapshots</span><span class="row" style="gap:8px;font-size:13px;font-weight:400;color:#C9D0F0">${state.snapshots.length} saved${CHEV}</span></a>
       </section>
+      </div>
+      ${paneOpen('strategy', FC_TABS, 'avail')}
       ${result}
+      </div>
+      ${paneOpen('strategy', FC_TABS, 'upcoming')}
       ${calendarCard(f)}
       ${cashFlowCard(f)}
 
@@ -1996,6 +2042,7 @@
         </div>
         <span class="small">Used for the suggested paydown and the payoff forecast. Avalanche pays the highest APR first and costs the least interest. Snowball pays the smallest balance first for quicker wins.</span>
       </section>
+      </div>
       <a class="link-btn" href="#strategy/how"><span class="row" style="gap:10px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17h.01"/></svg>How the cash forecast works</span>${CHEV}</a>`;
   }
   function bindStrategy() {
@@ -2006,7 +2053,7 @@
       if (Number.isNaN(bank) || Number.isNaN(rcc) || Number.isNaN(rsv)) return toast('Check the dollar amounts');
       state.cash = { paydownDate: q('#cf-pd').value, bank, bankAsOf: q('#cf-bankd').value, revolving: rcc, revolvingAsOf: q('#cf-rccd').value, reserve: rsv };
       if (bank != null && validDate(state.cash.bankAsOf)) upsertSnapshot({ date: state.cash.bankAsOf, bank, revolving: rcc || 0 });
-      calSel = null;
+      calSel = null; calEnd = null; calPick = false;
       if (save()) { toast('Forecast updated'); render(true); }
     };
     app.querySelectorAll('[data-recpay]').forEach((b) => b.onclick = () => {
@@ -2017,8 +2064,13 @@
     app.querySelectorAll('[data-strat]').forEach((b) => b.onclick = () => { state.strategy = b.dataset.strat; if (save()) render(true); });
     const hb = q('[data-heldback]');
     if (hb) hb.onclick = () => openHeldBack(cashForecast());
-    app.querySelectorAll('[data-calnav]').forEach((b) => b.onclick = () => { calMonth = shiftMonth(calMonth, Number(b.dataset.calnav)); calSel = null; render(true); });
-    app.querySelectorAll('[data-calday]').forEach((b) => b.onclick = () => { calSel = b.dataset.calday; render(true); app.querySelector(`[data-calday="${calSel}"]`)?.focus(); });
+    app.querySelectorAll('[data-calnav]').forEach((b) => b.onclick = () => { calMonth = shiftMonth(calMonth, Number(b.dataset.calnav)); render(true); });
+    app.querySelectorAll('[data-calday]').forEach((b) => b.onclick = () => {
+      const d = b.dataset.calday;
+      if (!calPick) { calSel = d; calEnd = d; calPick = true; }
+      else { if (d < calSel) { calEnd = calSel; calSel = d; } else calEnd = d; calPick = false; }
+      render(true); app.querySelector(`[data-calday="${d}"]`)?.focus();
+    });
     app.querySelectorAll('[data-weeks]').forEach((b) => b.onclick = () => { cfWeeks = Number(b.dataset.weeks); render(true); });
   }
 
@@ -2753,13 +2805,15 @@
     const t = todayStr();
     const per = state.debts.filter((d) => isOpen(d, t)).map((d) => ({ d, bal: debtBalanceAt(d, t), amt: monthInterest(d, t) })).sort((a, b) => b.amt - a.amt || b.d.apr - a.d.apr);
     const month = round2(sum(per.map((x) => x.amt)));
-    const since = state.plan?.savedAt || state.debts.map((d) => d.asOf).sort()[0] || t;
+    const earliest = state.debts.map((d) => d.asOf).sort()[0] || t;
+    const dflt = state.plan?.savedAt || earliest;
+    const since = validDate(state.interestFrom) && state.interestFrom <= t ? (state.interestFrom < earliest ? earliest : state.interestFrom) : dflt;
     const paid = round2(sum(state.debts.map((d) => interestBetween(d, since, t))));
     const sf = sweepForecast();
     const months = sf ? sf.months.filter((m) => m.date >= t) : [];
     const lastInt = [...months].reverse().find((m) => m.interest > 0.5);
     const toCome = sf ? round2(sum(months.map((m) => m.interest))) : null;
-    return { per, month, since, paid, toCome, months, lastInt };
+    return { per, month, since, paid, toCome, months, lastInt, earliest, dflt };
   }
   function interestTile() {
     const s = interestSummary();
@@ -2784,14 +2838,26 @@
       chart = `<section class="card" style="gap:6px"><h2>Monthly interest on the plan</h2><svg viewBox="0 0 326 ${T + H + 24}" width="100%" role="img" aria-label="Monthly interest on the plan falls from ${money0(ms[0].interest)} to ${money0(ms.at(-1).interest)} by ${monthLabel(monthKey(ms.at(-1).date), true)}.">${g}${bars}${lab}</svg><span class="small">Falls as the sweeps clear the debts in your strategy order (${state.strategy === 'snowball' ? 'Snowball' : 'Avalanche: highest APR first'}).</span></section>`;
     }
     return `${homeBack}<header class="page" style="margin-top:-6px"><div class="stack"><h1>Interest cost</h1><span class="sub">Estimates · as of ${fmtDate(todayStr())}</span></div></header>
+      <section class="card" style="gap:6px">
+        <div class="between" style="align-items:center;gap:10px"><label class="f" for="int-from" style="margin:0">Count interest from</label><div class="fld" style="width:160px;flex:none"><input id="int-from" type="date" value="${s.since}" min="${s.earliest}" max="${todayStr()}"></div></div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">${[['plan', 'Plan start', state.plan?.savedAt], ['ytd', 'This year', `${todayStr().slice(0, 4)}-01-01`], ['all', 'All', s.earliest]].filter((x) => x[2]).map(([k, l, d]) => `<button type="button" class="chip" data-intfrom="${d}" aria-pressed="${s.since === (d < s.earliest ? s.earliest : d)}">${l}</button>`).join('')}</div>
+        <span class="small" style="font-size:11px">Sets the start of “Paid so far”. Earliest is ${fmtDate(s.earliest)}, your first balance date.</span>
+      </section>
       <section class="card light" style="gap:4px"><span class="lbl">Interest this month</span><span class="big">${money0(s.month)}</span><span class="small" style="font-size:13px">About <b style="color:var(--ink)">${money0(s.month * 12 / 365)} a day</b> across ${s.per.filter((x) => x.amt > 0).length} debt${s.per.filter((x) => x.amt > 0).length === 1 ? '' : 's'}.${top ? ` Every $100 paid off ${esc(top.d.name)} saves about ${money(top.d.apr / 12)} a month.` : ''}</span></section>
       <section class="grid2">
-        <div class="tile"><span class="lbl">Paid so far</span><span class="v">${money0(s.paid)}</span><span class="small">since ${fmtDate(s.since)}</span></div>
+        <div class="tile"><span class="lbl">Paid so far</span><span class="v">${money0(s.paid)}</span><span class="small">${fmtDate(s.since)} – today</span></div>
         <div class="tile"><span class="lbl">Still to come</span><span class="v">${s.toCome != null ? money0(s.toCome) : '—'}</span><span class="small">${s.toCome == null ? 'fill in the cash forecast on Forecast' : s.lastInt ? `on the plan · last interest ${monthYear(s.lastInt.date)}` : 'on the plan'}</span></div>
       </section>
       <section class="card" style="gap:0"><div class="between" style="align-items:baseline;margin-bottom:4px"><h2>By debt, this month</h2><span class="small">most first</span></div><ul class="plain">${rows || '<li class="small">No open debts.</li>'}</ul></section>
       ${chart}
       <span class="small">Estimate: balance × APR ÷ 12. Statements use daily balances, so they can differ by a few dollars. “Paid so far” adds up each month’s estimate from your recorded balances and payments.</span>`;
+  }
+
+  function bindInterest() {
+    const setFrom = (d) => { state.interestFrom = d; if (save()) render(true); };
+    const inp = app.querySelector('#int-from');
+    if (inp) inp.onchange = () => { if (validDate(inp.value)) setFrom(inp.value); };
+    app.querySelectorAll('[data-intfrom]').forEach((b) => b.onclick = () => setFrom(b.dataset.intfrom));
   }
 
   // Next 14 days: Forecast-on items, card minimums and the suggested paydown.
@@ -2805,12 +2871,20 @@
     }
     const f = cashForecast();
     let pay = null;
-    if (fcOk(f) && f.end >= t && f.end <= to && f.available > 0.5) { pay = { date: f.end, amount: f.available }; items.push({ date: f.end, name: 'Paydown (suggested)', amount: -f.available, kind: 'pay', sub: 'Forecast' }); }
+    if (fcOk(f) && f.end >= t && f.end <= to && f.available > 0.5) { pay = { date: f.end, amount: f.available }; items.push({ date: f.end, name: 'Paydown', amount: -f.available, kind: 'pay', sub: 'suggested · Forecast' }); }
     const order = { inc: 0, bill: 1, min: 2, pay: 3 };
     items.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind]);
     const tin = round2(sum(items.filter((x) => x.amount > 0).map((x) => x.amount)));
     const tout = round2(-sum(items.filter((x) => x.amount < 0 && x.kind !== 'pay').map((x) => x.amount)));
-    return { t, to, items, tin, tout, pay };
+    // running bank balance (bank − revolving card), from the cash forecast's starting balance
+    let base = null;
+    if (fcOk(f)) {
+      const b0 = f.start >= t ? f.start : addDays(t, -1);
+      let bal = cashStart() + sum(cashEvents(f.start, b0, f).map((e) => e.amount));
+      base = { date: b0, bal };
+      for (const x of items) if (x.date > b0) { bal += x.amount; x.bal = bal; }
+    }
+    return { t, to, items, tin, tout, pay, base };
   }
   function recapCells(n) {
     return `<div class="recaps"><div><span>Coming in</span><b class="good">+${money0(n.tin)}</b></div><div><span>Bills &amp; minimums</span><b>−${money0(n.tout)}</b></div><div><span>${n.pay ? `Paydown ${fmtDate(n.pay.date).slice(0, 5)}` : 'Paydown'}</span><b class="warn">${n.pay ? `−${money0(n.pay.amount)}` : 'none'}</b></div></div>`;
@@ -2828,12 +2902,14 @@
     let last = null;
     const rows = n.items.map((x) => {
       const show = x.date !== last; last = x.date;
-      return `<li class="n14-row${show ? '' : ' same'}"><span class="small" style="line-height:1.2">${show ? `${dow(x.date)}<br>${fmtDate(x.date).slice(0, 5)}` : ''}</span><span class="row" style="gap:8px;min-width:0"><span class="dot" style="background:${DOT14[x.kind]}"></span><span class="stack" style="gap:0;min-width:0"><span class="ell">${esc(x.name)}</span><span class="small" style="font-size:11px">${x.sub}</span></span></span><b class="${x.amount > 0 ? 'good' : x.kind === 'pay' ? 'warn' : ''}">${x.amount > 0 ? '+' : '−'}${money0(Math.abs(x.amount))}</b></li>`;
+      return `<li class="n14-row${n.base ? ' wbal' : ''}${show ? '' : ' same'}"><span class="small" style="line-height:1.2">${show ? `${dow(x.date)}<br>${fmtDate(x.date).slice(0, 5)}` : ''}</span><span class="row" style="gap:8px;min-width:0"><span class="dot" style="background:${DOT14[x.kind]}"></span><span class="stack" style="gap:0;min-width:0"><span class="ell">${esc(x.name)}</span><span class="small" style="font-size:11px">${x.sub}</span></span></span><b class="${x.amount > 0 ? 'good' : x.kind === 'pay' ? 'warn' : ''}">${x.amount > 0 ? '+' : '−'}${money0(Math.abs(x.amount))}</b>${n.base ? `<span class="n14-bal${x.bal != null && x.bal < state.cash.reserve - 0.5 ? ' low' : ''}">${x.bal != null ? money0(x.bal) : '—'}</span>` : ''}</li>`;
     }).join('');
     const key = [['inc', 'Income'], ['bill', 'Bill'], ['min', 'Card minimum'], ['pay', 'Suggested paydown']].map(([k, l]) => `<span class="row" style="gap:5px"><span class="dot" style="background:${DOT14[k]}"></span>${l}</span>`).join('');
     return `${homeBack}<header class="page" style="margin-top:-6px"><div class="stack"><h1>Next 14 days</h1><span class="sub">${fmtDate(n.t).slice(0, 5)} – ${fmtDate(n.to).slice(0, 5)} · Inputs with Forecast on, card minimums and the suggested paydown</span></div></header>
       <section class="card" style="gap:8px">${recapCells(n)}<div class="between" style="font-size:13px"><span class="small" style="font-size:13px">Net over the 14 days</span><b>${(n.tin - n.tout - (n.pay?.amount || 0)) < 0 ? '−' : ''}${money0(Math.abs(n.tin - n.tout - (n.pay?.amount || 0)))}</b></div></section>
       <section class="card" style="gap:4px"><h2>Upcoming charges &amp; income</h2>
+        ${n.base && rows ? `<div class="n14-row wbal n14-head small"><span></span><span>Starting bank balance <span style="font-size:11px">(${fmtDate(n.base.date).slice(0, 5)}, after revolving card)</span></span><span></span><b class="n14-bal">${money0(n.base.bal)}</b></div>
+        <div class="n14-row wbal n14-cols lbl"><span>Date</span><span>Item</span><span class="r">Amount</span><span class="r">Bank</span></div>` : ''}
         ${rows ? `<ul class="plain">${rows}</ul>` : '<span class="small">Nothing scheduled. Turn on Forecast for items on Inputs to see them here.</span>'}
         <a class="lnk row" href="#strategy" style="gap:4px;padding-top:4px">Full calendar on Forecast ${NEWCHEV}</a></section>
       <div class="row small" style="gap:12px;flex-wrap:wrap;font-size:11px">${key}</div>`;
@@ -2847,7 +2923,7 @@
     history: [viewHistory, bindHistory],
     'payments/history': [viewHistory, bindHistory],
     'home/progress': [viewProgress, bindProgress],
-    'home/interest': [viewInterest, () => {}],
+    'home/interest': [viewInterest, bindInterest],
     'home/next14': [viewNext14, () => {}],
     strategy: [viewStrategy, bindStrategy],
     'strategy/inputs': [viewForecastInputs, bindForecastInputs],
@@ -2867,8 +2943,10 @@
     if (v !== 'payments') payPreset = null;
     const y = window.scrollY;
     if (v === 'settings/versions' && lastView !== v) { verList = null; verErr = ''; verMore = false; }
+    if (lastView && lastView.split('/')[0] !== base) delete subTab[base];
     app.innerHTML = VIEWS[v][0](arg);
     VIEWS[v][1](arg);
+    bindSubnav();
     app.querySelectorAll('[data-export]').forEach((b) => b.onclick = exportData);
     document.querySelectorAll('nav.bottom a').forEach((a) => a.dataset.view === base ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
     document.title = `${{ strategy: 'Forecast', 'strategy/inputs': 'Forecast inputs', 'strategy/how': 'How the forecast works', 'strategy/snapshots': 'Balance snapshots', 'home/forecast': 'Cash & paydown forecast', 'payments/history': 'All activity', 'home/progress': 'Progress vs plan', 'home/interest': 'Interest cost', 'home/next14': 'Next 14 days', 'settings/sync-help': 'Set up sync', 'settings/versions': 'Version history' }[v] || base[0].toUpperCase() + base.slice(1)} · Debt Paydown`;
