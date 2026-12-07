@@ -3,6 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
+  let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
   const PALETTE = ['#8FA8FF', '#FFB86B', '#6EE7C8', '#B79CFF', '#FFE27A', '#F78FB3', '#9BE15D', '#FF8F70', '#7FD6FF', '#E0B0FF'];
@@ -155,7 +156,7 @@
     save();
   }
   function save() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); return true; }
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); onSaved?.(); return true; }
     catch { toast('Could not save — device storage may be full'); return false; }
   }
 
@@ -1203,6 +1204,8 @@
         <span class="small" style="font-size:11px">Deleting a category moves its items to Uncategorized.</span>
       </section>
 
+      ${syncCard()}
+
       <section class="card">
         <h2>Backup</h2>
         <span class="small">Last export: ${state.lastExport ? fmtDate(ymd(new Date(state.lastExport))) : 'never'}. Save the file somewhere safe (e.g. Google Drive or email). Import replaces everything on this device.</span>
@@ -1240,6 +1243,7 @@
     app.querySelector('[data-addgrp]').onclick = addGrp;
     app.querySelector('#grp-new').onkeydown = (e) => { if (e.key === 'Enter') addGrp(); };
     app.querySelectorAll('[data-editgrp]').forEach((b) => b.onclick = () => openGroupSheet(b.dataset.editgrp));
+    bindSyncCard();
     const file = app.querySelector('#imp-file');
     app.querySelector('[data-import]').onclick = () => file.click();
     file.onchange = () => importFile(file.files[0]);
@@ -2139,6 +2143,473 @@
     reader.readAsText(f);
   }
 
+  /* ---------- sync (private GitHub repository) ---------- */
+  // Per-device settings, never exported or synced: { repo, token, pass, device, sha, version, lastSynced, base, status, tokenExp }
+  const SYNC_KEY = 'debtPaydown.sync';
+  const SYNC_FILE = 'data.json';
+  const SYNC_PAGE = 25;
+  let sync = (() => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || null; } catch { return null; } })();
+  let syncBusy = false, syncAgain = false, syncTimer = null, syncApplying = false;
+  const syncOn = () => !!(sync && sync.repo && sync.token && sync.sha !== undefined);
+  function saveSync() { try { sync ? localStorage.setItem(SYNC_KEY, JSON.stringify(sync)) : localStorage.removeItem(SYNC_KEY); } catch { /* full */ } }
+  // What is synced: everything except device-only fields.
+  const syncData = (s = state) => { const { lastExport, ...rest } = s; return rest; };
+  const syncDirty = () => syncOn() && JSON.stringify(syncData()) !== sync.base;
+
+  // base64 <-> bytes / UTF-8 text
+  function b64(bytes) { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
+  const unb64 = (str) => Uint8Array.from(atob(str.replace(/\s/g, '')), (c) => c.charCodeAt(0));
+  const b64text = (t) => b64(new TextEncoder().encode(t));
+  const unb64text = (s) => new TextDecoder().decode(unb64(s));
+
+  // Passphrase encryption: PBKDF2 (SHA-256) -> AES-GCM 256
+  async function cryptKey(pass, salt) {
+    const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 250000, hash: 'SHA-256' }, raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function encrypt(pass, text) {
+    const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await cryptKey(pass, salt), new TextEncoder().encode(text));
+    return { s: b64(salt), i: b64(iv), c: b64(new Uint8Array(ct)) };
+  }
+  async function decrypt(pass, box) {
+    try {
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.i) }, await cryptKey(pass, unb64(box.s)), unb64(box.c));
+      return new TextDecoder().decode(pt);
+    } catch { throw syncErr('pass', 'Wrong passphrase — it doesn’t match the one used to save this data.'); }
+  }
+  const syncErr = (code, message) => Object.assign(new Error(message), { code });
+
+  // GitHub REST
+  async function gh(path, opts = {}, cfg = sync) {
+    let res;
+    try {
+      res = await fetch(`https://api.github.com/repos/${cfg.repo}${path}`, {
+        cache: 'no-store', ...opts,
+        headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${cfg.token}`, 'X-GitHub-Api-Version': '2022-11-28', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+      });
+    } catch { throw syncErr('offline', 'Can’t reach GitHub — you may be offline. Your changes are saved on this device.'); }
+    const exp = res.headers.get('github-authentication-token-expiration');
+    if (exp && cfg === sync) sync.tokenExp = exp;
+    if (res.ok) return res.status === 204 ? null : res.json();
+    if (res.status === 401) throw syncErr('token', 'The access token is invalid or has expired.');
+    if (res.status === 404) throw syncErr('404', 'Not found');
+    if (res.status === 409 || res.status === 422) throw syncErr('stale', 'The synced copy changed while saving.');
+    if (res.status === 403) {
+      const limited = res.headers.get('x-ratelimit-remaining') === '0';
+      throw syncErr(limited ? 'rate' : 'perm', limited ? 'GitHub’s hourly limit was reached. Sync will try again later.' : 'The token can’t save to this repository. Give it Contents: Read and write.');
+    }
+    throw syncErr('http', `GitHub answered ${res.status}.`);
+  }
+  const repoMiss = (repo) => syncErr('repo', `This token can’t open ${repo}. Check the repository name, and that the token was made for this repository.`);
+
+  // Read data.json (at a commit, optionally). Returns null when it doesn't exist yet.
+  async function readRemote(cfg = sync, ref) {
+    let f;
+    try { f = await gh(`/contents/${SYNC_FILE}${ref ? `?ref=${ref}` : ''}`, {}, cfg); } catch (e) { if (e.code === '404') return null; throw e; }
+    const file = JSON.parse(unb64text(f.content));
+    let body = file;
+    if (file.enc) {
+      if (!cfg.pass) throw syncErr('pass', 'This data is encrypted. Enter the passphrase used on the other device.');
+      body = JSON.parse(await decrypt(cfg.pass, file.enc));
+    }
+    if (!body || !isValidState(body.data)) throw syncErr('bad', 'The synced file isn’t valid debt tracker data.');
+    return { sha: f.sha, meta: body.meta || {}, data: body.data };
+  }
+  async function writeRemote(meta, data, prevSha) {
+    const body = { meta, data };
+    const file = sync.pass ? { app: 'debt-paydown', format: 1, enc: await encrypt(sync.pass, JSON.stringify(body)) } : { app: 'debt-paydown', format: 1, ...body };
+    const m = sync.pass ? 'enc:' + JSON.stringify(await encrypt(sync.pass, JSON.stringify(meta))) : b64text(JSON.stringify(meta));
+    const res = await gh(`/contents/${SYNC_FILE}`, { method: 'PUT', body: JSON.stringify({
+      message: `Debt tracker · version ${meta.v}\n\nmeta:${m}`, content: b64text(JSON.stringify(file, null, 1)), ...(prevSha ? { sha: prevSha } : {}),
+    }) });
+    return res.content.sha;
+  }
+  async function readMeta(message) {
+    const i = message.indexOf('meta:');
+    if (i < 0) return null;
+    const s = message.slice(i + 5).trim();
+    try {
+      if (s.startsWith('enc:')) return sync.pass ? JSON.parse(await decrypt(sync.pass, JSON.parse(s.slice(4)))) : null;
+      return JSON.parse(unb64text(s));
+    } catch { return null; }
+  }
+
+  // A short "what changed" line for the version history.
+  function whatChanged(prev, cur) {
+    if (!prev) return 'First upload';
+    const out = [];
+    const ids = (xs) => new Map((xs || []).map((x) => [x.id, x]));
+    const pe = ids(prev.entries), ce = ids(cur.entries);
+    const added = cur.entries.filter((e) => !pe.has(e.id)), gone = prev.entries.filter((e) => !ce.has(e.id));
+    const edited = cur.entries.filter((e) => pe.has(e.id) && JSON.stringify(pe.get(e.id)) !== JSON.stringify(e));
+    if (added.length === 1) { const e = added[0]; out.push(`${e.type === 'payment' ? `Payment: ${debtName(e.debtId)}` : entryLabel(e)} ${money0(e.amount)}`); }
+    else if (added.length) out.push(`${added.length} entries added`);
+    if (gone.length) out.push(gone.length === 1 ? `Entry deleted: ${entryLabel(gone[0])}` : `${gone.length} entries deleted`);
+    if (edited.length) out.push(edited.length === 1 ? `Entry edited: ${entryLabel(edited[0])}` : `${edited.length} entries edited`);
+    const pd = ids(prev.debts), cd = ids(cur.debts);
+    cur.debts.filter((d) => !pd.has(d.id)).forEach((d) => out.push(`Debt added: ${d.name}`));
+    prev.debts.filter((d) => !cd.has(d.id)).forEach((d) => out.push(`Debt removed: ${d.name}`));
+    cur.debts.filter((d) => pd.has(d.id) && JSON.stringify(pd.get(d.id)) !== JSON.stringify(d)).forEach((d) => out.push(`Debt updated: ${d.name}`));
+    const ps = new Map((prev.snapshots || []).map((x) => [x.date, JSON.stringify(x)]));
+    const snaps = (cur.snapshots || []).filter((x) => ps.get(x.date) !== JSON.stringify(x));
+    if (snaps.length) out.push(`Snapshot ${fmtDate(snaps[snaps.length - 1].date).slice(0, 5)} saved`);
+    else if ((cur.snapshots || []).length < (prev.snapshots || []).length) out.push('Snapshot removed');
+    if (JSON.stringify(prev.categories) !== JSON.stringify(cur.categories)) out.push('Inputs changed');
+    if (JSON.stringify(prev.cash) !== JSON.stringify(cur.cash) && !snaps.length) out.push('Forecast inputs changed');
+    if (JSON.stringify(prev.groups) !== JSON.stringify(cur.groups)) out.push('Categories changed');
+    if (!out.length) out.push('Settings changed');
+    return out.length > 2 ? `${out.slice(0, 2).join(' · ')} · +${out.length - 2} more` : out.join(' · ');
+  }
+  const payCount = (s) => s.entries.filter((e) => e.type === 'payment').length;
+  function metaFor(v, what, extra = {}) {
+    return { v, at: new Date().toISOString(), device: sync.device, what, debt: round2(totalBalanceAt(todayStr())), payments: payCount(state), ...extra };
+  }
+
+  // Replace this device's data with synced data, without pushing it back.
+  function applyRemote(r) {
+    const keepExport = state.lastExport;
+    syncApplying = true;
+    state = { ...defaultState(), ...r.data, snapshots: r.data.snapshots, lastExport: keepExport };
+    addForm = blankForm(); migrate(); runAutopay(); save();
+    syncApplying = false;
+    sync.sha = r.sha; sync.version = r.meta.v || 0; sync.base = JSON.stringify(syncData(r.data));
+  }
+  async function push(r, what, extra) {
+    const v = (r ? r.meta.v || sync.version || 0 : 0) + 1;
+    const prev = sync.base ? JSON.parse(sync.base) : r ? r.data : null; // what this device changed since its last sync
+    const data = syncData();
+    sync.sha = await writeRemote(metaFor(v, what ?? whatChanged(prev, data), extra), data, r ? r.sha : undefined);
+    sync.version = v; sync.base = JSON.stringify(data);
+    return v;
+  }
+  function syncDone(status = 'ok') {
+    sync.status = status; sync.error = '';
+    if (status === 'ok') sync.lastSynced = new Date().toISOString();
+    saveSync();
+  }
+  function syncFail(e) {
+    if (!sync) return;
+    sync.status = e.code === 'offline' ? 'offline' : 'paused';
+    sync.error = e.code === '404' ? repoMiss(sync.repo).message : e.message;
+    saveSync();
+  }
+
+  // Pull, then push if this device has changes. Asks when both sides changed.
+  async function syncNow(manual) {
+    if (!syncOn()) return;
+    if (syncBusy) { syncAgain = true; return; }
+    syncBusy = true; clearTimeout(syncTimer);
+    try {
+      const r = await readRemote();
+      const dirty = syncDirty();
+      if (!r) { await push(null, 'First upload'); syncDone(); if (manual) toast('Synced'); }
+      else if (r.sha === sync.sha) {
+        if (dirty) await push(r);
+        syncDone(); if (manual) toast(dirty ? 'Synced · changes saved' : 'Synced · up to date');
+      } else if (!dirty) {
+        applyRemote(r); syncDone(); toast(`Synced · ${r.meta.device || 'other device'} changes loaded`); render(true);
+      } else {
+        const pick = await choose({ title: 'Changes on two devices', message: `<p>Both devices changed the data since they last synced:</p><ul><li><span>This device · ${esc(sync.device)}</span><b>${esc(clock(sync.changedAt))}</b></li><li><span>Synced copy · ${esc(r.meta.device || 'other device')}</span><b>${esc(clock(r.meta.at))}</b></li></ul><p>Pick the one to keep everywhere. The other version stays in the version history, so nothing is lost for good.</p>`, a: 'Keep this device’s', b: 'Load the other device’s' });
+        if (!pick) { sync.status = 'ok'; saveSync(); return; }
+        if (pick === 'a') { await push(r); toast('Synced · this device’s data kept'); }
+        else { applyRemote(r); toast(`Loaded the data from ${r.meta.device || 'the other device'}`); }
+        syncDone(); render(true);
+      }
+    } catch (e) {
+      if (e.code === 'stale') syncAgain = true;
+      else { syncFail(e); if (manual) toast(e.code === '404' ? 'Sync paused — can’t open the repository' : `Sync paused — ${e.message}`); }
+    } finally {
+      syncBusy = false;
+      if (lastView === 'settings') refreshSyncCard();
+      if (syncAgain) { syncAgain = false; syncSoon(1500); }
+    }
+  }
+  function syncSoon(ms = 4000) { if (!syncOn()) return; clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow(false), ms); }
+  onSaved = () => { if (syncApplying || !syncOn()) return; if (syncDirty()) { sync.changedAt = new Date().toISOString(); saveSync(); syncSoon(); } };
+
+  // Two-choice dialog; tapping outside or Escape decides later (null).
+  function choose({ title, message, a, b }) {
+    return new Promise((resolve) => {
+      const close = openLayer(`
+        <div class="overlay" data-bg>
+          <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ch-t">
+            <h2 id="ch-t">${esc(title)}</h2>
+            <div class="msg">${message}</div>
+            <div class="stack" style="gap:10px"><button class="d-ok big" data-a>${esc(a)}</button><button class="d-cancel big" data-b>${esc(b)}</button></div>
+          </div>
+        </div>`, () => resolve(null), layer2);
+      const done = (v) => { close(); resolve(v); };
+      layer2.querySelector('[data-a]').onclick = () => done('a');
+      layer2.querySelector('[data-b]').onclick = () => done('b');
+      layer2.querySelector('[data-bg]').onclick = (e) => { if (e.target.hasAttribute('data-bg')) done(null); };
+      layer2.querySelector('[data-a]').focus();
+    });
+  }
+  function refreshSyncCard() { const el = app.querySelector('#sync'); if (el) { el.outerHTML = syncCard(); bindSyncCard(); } }
+  const clock = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '');
+  function whenText(iso) {
+    if (!iso) return 'never';
+    const d = new Date(iso), t = todayStr(), day = ymd(d);
+    if (Date.now() - d.getTime() < 60000) return 'just now';
+    return day === t ? `Today ${clock(iso)}` : day === addDaysU(t, -1) ? `Yesterday ${clock(iso)}` : `${fmtDate(day)} ${clock(iso)}`;
+  }
+  function expText(s) { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || ''); return m ? `${m[2]}/${m[3]}/${m[1]}` : ''; }
+
+  /* Settings → Sync card */
+  const EYE = '<button type="button" class="fld-btn" data-reveal aria-label="Show">Show</button>';
+  let syncForm = null;
+  function syncCard() {
+    if (!syncOn()) {
+      const f = syncForm || (syncForm = { repo: sync?.repo || '', token: '', pass: '', device: sync?.device || '' });
+      return `<section class="card" id="sync">
+        <div class="between"><h2>Sync</h2><span class="tag">Not connected</span></div>
+        <span class="small">Keep the same data on all your devices, using a private repository on GitHub.</span>
+        <a class="how-link" href="#settings/sync-help"><span class="row" style="gap:8px"><span class="qmark" aria-hidden="true">?</span>How to set it up</span><span class="small">4 steps · 10 min ›</span></a>
+        <div class="stack"><label for="sy-repo" class="small">Data repository</label><div class="fld"><input id="sy-repo" value="${esc(f.repo)}" placeholder="owner/debt-data-name" autocomplete="off" autocapitalize="off" spellcheck="false"></div><span class="small">owner / repository name</span></div>
+        <div class="stack"><label for="sy-token" class="small">Access token</label><div class="fld"><input id="sy-token" type="password" value="${esc(f.token)}" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" spellcheck="false" class="mono">${EYE}</div><span class="small">Stored only on this device.</span></div>
+        <div class="stack"><label for="sy-pass" class="small">Passphrase (optional)</label><div class="fld"><input id="sy-pass" type="password" value="${esc(f.pass)}" placeholder="Leave blank for none" autocomplete="new-password">${EYE}</div><span class="small">Encrypts the data before it leaves this device. Use the same one on every device of this person; it can’t be recovered if lost.</span></div>
+        <div class="stack"><label for="sy-dev" class="small">This device</label><div class="fld"><input id="sy-dev" value="${esc(f.device)}" placeholder="e.g. Will’s phone" maxlength="30" autocomplete="off"></div><span class="small">Shown on other devices when they see your changes.</span></div>
+        <button class="btn block" data-syconnect>Connect</button>
+      </section>`;
+    }
+    const paused = sync.status === 'paused', off = sync.status === 'offline';
+    const row = (a, b) => `<div class="between kv"><span class="small" style="font-size:14px">${a}</span><b>${b}</b></div>`;
+    return `<section class="card" id="sync">
+      <div class="between"><h2>Sync</h2>${paused ? '<span class="tag warnbg">Paused</span>' : off ? '<span class="tag">Offline</span>' : '<span class="tag onbg">✓ On</span>'}</div>
+      ${paused || off ? `<div class="sync-warn" role="alert">${esc(sync.error || '')}</div>` : ''}
+      ${paused && /token/i.test(sync.error || '') ? `<div class="stack"><label for="sy-newtok" class="small">New access token</label><div class="row"><div class="fld" style="flex:1"><input id="sy-newtok" type="password" placeholder="github_pat_…" autocomplete="off" class="mono">${EYE}</div><button class="btn" data-sytok>Save</button></div></div>` : ''}
+      <div class="stack" style="gap:0">
+        ${row('Last synced', esc(whenText(sync.lastSynced)))}
+        ${row('Data repository', `🔒 ${esc(sync.repo)}`)}
+        ${row('This device', esc(sync.device))}
+        ${row('Encryption', sync.pass ? 'Passphrase on' : 'Off')}
+        ${row('Version', sync.version ? `Version ${sync.version}` : '—')}
+        ${sync.tokenExp && expText(sync.tokenExp) ? row('Token expires', expText(sync.tokenExp)) : ''}
+      </div>
+      <div class="seg"><button class="btn" data-synow>Sync now</button><button class="btn2" data-syoff>Disconnect</button></div>
+      <div class="between"><a class="lnk" href="#settings/versions">Version history ›</a><a class="lnk" href="#settings/sync-help">How sync works</a></div>
+    </section>`;
+  }
+  function bindSyncCard() {
+    app.querySelectorAll('[data-reveal]').forEach((b) => b.onclick = () => {
+      const i = b.parentElement.querySelector('input'); const show = i.type === 'password';
+      i.type = show ? 'text' : 'password'; b.textContent = show ? 'Hide' : 'Show'; b.setAttribute('aria-label', show ? 'Hide' : 'Show');
+    });
+    const c = app.querySelector('[data-syconnect]');
+    if (c) {
+      ['repo', 'token', 'pass', 'device'].forEach((k) => { const el = app.querySelector(`#sy-${k === 'device' ? 'dev' : k}`); el.oninput = () => { syncForm[k] = el.value; }; });
+      c.onclick = () => connectSync(c);
+    }
+    const now = app.querySelector('[data-synow]');
+    if (now) now.onclick = () => { now.disabled = true; now.textContent = 'Syncing…'; syncNow(true); };
+    const off = app.querySelector('[data-syoff]');
+    if (off) off.onclick = async () => {
+      const ok = await ask({ title: 'Disconnect sync?', message: `<p>This device stops syncing with <b>${esc(sync.repo)}</b> and forgets the token. Your data stays on this device, and the synced copy stays on GitHub.</p>`, ok: 'Disconnect', danger: true });
+      if (!ok) return;
+      syncForm = { repo: sync.repo, token: '', pass: '', device: sync.device };
+      sync = null; saveSync(); toast('Sync disconnected'); render(true);
+    };
+    const tk = app.querySelector('[data-sytok]');
+    if (tk) tk.onclick = () => {
+      const v = app.querySelector('#sy-newtok').value.trim();
+      if (!v) return toast('Paste the new token');
+      sync.token = v; sync.tokenExp = ''; saveSync(); syncNow(true);
+    };
+  }
+  async function connectSync(btn) {
+    const f = syncForm;
+    const repo = f.repo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$|\/$/g, '');
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return toast('Enter the repository as owner/name');
+    if (!f.token.trim()) return toast('Paste the access token');
+    if (!f.device.trim()) return toast('Name this device, e.g. Will’s phone');
+    const cfg = { repo, token: f.token.trim(), pass: f.pass, device: f.device.trim() };
+    if (cfg.pass && !crypto?.subtle) return toast('Passphrase encryption needs the app’s https address');
+    btn.disabled = true; btn.textContent = 'Connecting…';
+    const reset = () => { btn.disabled = false; btn.textContent = 'Connect'; };
+    try {
+      let info;
+      try { info = await gh('', {}, cfg); } catch (e) { throw e.code === '404' ? repoMiss(repo) : e; }
+      if (!info.private) { reset(); return ask({ title: 'That repository is public', message: `<p>Anyone on the internet could read <b>${esc(repo)}</b>. Make a <b>private</b> repository for your data (Step 1 in How to set it up), or change this one to private on GitHub.</p>`, ok: 'OK', cancel: 'Close' }); }
+      const r = await readRemote(cfg);
+      const t = todayStr();
+      if (!r) {
+        const ok = await ask({ title: 'Upload this device’s data?', message: `<p><b>${esc(repo.split('/')[1])}</b> is empty. This device’s data becomes the shared copy:</p><ul><li><span>Debts</span><b>${state.debts.length} · ${money0(totalBalanceAt(t))}</b></li><li><span>Payments recorded</span><b>${payCount(state)}</b></li><li><span>Snapshots</span><b>${state.snapshots.length}</b></li></ul><p>Other devices will download it when they connect.</p>`, ok: 'Upload and turn on sync' });
+        if (!ok) return reset();
+        sync = { ...cfg, sha: null, version: 0 };
+        await push(null, 'First upload');
+      } else {
+        const ok = await ask({ title: 'Load your synced data?', message: `<p>Found data in <b>${esc(repo.split('/')[1])}</b>:</p><ul>${r.meta.device ? `<li><span>Saved by</span><b>${esc(r.meta.device)}</b></li>` : ''}${r.meta.at ? `<li><span>Last saved</span><b>${esc(whenText(r.meta.at))}</b></li>` : ''}<li><span>Debts</span><b>${r.data.debts.length}${r.meta.debt != null ? ` · ${money0(r.meta.debt)}` : ''}</b></li></ul><p>This <b>replaces everything on this device</b> (it has ${state.debts.length} debt${state.debts.length === 1 ? '' : 's'} now).</p>`, ok: 'Load and turn on sync', danger: true });
+        if (!ok) return reset();
+        sync = { ...cfg, sha: null, version: 0 };
+        applyRemote(r);
+      }
+      syncForm = null; syncDone(); toast('Sync is on'); render(true);
+    } catch (e) {
+      if (sync && !sync.base) sync = null;
+      reset(); toast(e.message);
+    }
+  }
+
+  /* Help: set up sync (#settings/sync-help?0..4, ?hub) */
+  const syncBack = '<a class="back" href="#settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>Settings</a>';
+  function viewSyncHelp(arg) {
+    const hub = arg === 'hub';
+    const i = hub ? 4 : Math.min(4, Math.max(0, Number(arg) || 0));
+    const owner = sync?.repo?.split('/')[0] || 'your-username';
+    const steps = (xs) => `<ol class="steps">${xs.map(([t, d], k) => `<li><span class="num">${k + 1}</span><span class="stack" style="gap:3px"><b style="font-size:14px">${t}</b><span class="small" style="font-size:13px">${d}</span></span></li>`).join('')}</ol>`;
+    const tip = (t, warn) => `<div class="tipbox${warn ? ' warn' : ''}">${t}</div>`;
+    const kv = (rows) => rows.map(([a, b]) => `<div class="between kv"><span class="small" style="font-size:14px">${a}</span><b style="text-align:right">${b}</b></div>`).join('');
+    const nav = (prev, next, label = 'Next') => `<div class="seg">${prev != null ? `<a class="btn2 linkbtn" href="#settings/sync-help?${prev}">‹ Back</a>` : ''}<a class="btn linkbtn" href="${next}">${label} ›</a></div>`;
+    const gh = (href, label) => `<a class="ghbtn" href="${href}" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>${label}</a>`;
+    const head = (title, sub) => `${syncBack}<header class="page" style="margin-top:-6px"><div class="stack" style="gap:8px">
+      <span class="lbl" style="color:#FFD88A">Set up sync · ${hub ? 'Owner’s guide' : i === 0 ? 'Overview' : `Step ${i} of 4`}</span>
+      <div class="progress" aria-hidden="true">${[0, 1, 2, 3, 4].map((k) => `<span${k <= i ? ' class="on"' : ''}></span>`).join('')}</div>
+      <h1>${title}</h1><span class="sub">${sub}</span></div></header>`;
+    if (hub) return head('Looking after the hub', 'For the owner of the GitHub account. All of this happens on GitHub, not in the app.') + `
+      <section class="card" style="gap:2px"><h2 style="margin-bottom:4px">Common jobs</h2>${steps([
+        ['Add a person', 'Steps 1–3 again: a new private repository, a new token, then connect their phone.'],
+        ['Two people, shared data', 'Both phones use the same repository. Give each person their own token for it, so you can replace one without affecting the other.'],
+        ['Token expiring', 'GitHub emails you before it expires. Open the token → <b>Regenerate</b>, then paste the new one on that person’s devices (Settings → Sync). Until then their app says “Sync paused” but keeps working.'],
+        ['Lost phone', 'Delete that person’s token on GitHub right away. Make a new one and enter it on their other devices.'],
+        ['Remove a person', 'Delete their token, then archive or delete their repository.'],
+        ['Undo a bad change', 'In the app: Settings → Sync → Version history → Restore. Nothing is ever deleted.'],
+      ])}</section>
+      ${tip('<b>Privacy:</b> as the owner you can open anyone’s repository. If someone wants their numbers private even from you, they set a passphrase only they know.', true)}
+      ${gh('https://github.com/settings/personal-access-tokens', 'Open your tokens on GitHub')}
+      <div class="seg"><a class="btn2 linkbtn" href="#settings/sync-help?4">‹ Back</a><a class="btn linkbtn" href="#settings">Back to Settings</a></div>`;
+    if (i === 0) return head('Your GitHub is the hub', 'All the data lives in private repositories on your GitHub account, one per person. Each person’s devices sync only with their own repository.') + `
+      <section class="card" style="gap:2px"><h2 style="margin-bottom:4px">What you’ll do</h2>${steps([
+        ['Create a private repository for each person', 'On your GitHub. One repository = one person’s data.'],
+        ['Create a token for each person', 'A key that opens only that person’s repository.'],
+        ['Connect each person’s first device', 'Settings → Sync on their phone. Their data uploads.'],
+        ['Connect their other devices', 'Same repository and token. They download and stay in step.'],
+      ])}</section>
+      <section class="card" style="gap:2px"><h2 style="margin-bottom:4px">How it works</h2>${kv([['Every sync', 'saved as a new version'], ['Restore', 'Settings → Sync → Version history'], ['Offline', 'keeps working, syncs later'], ['Others', 'need no GitHub account']])}</section>
+      ${tip('<b>You only need GitHub.</b> The other people just need the repository name and the token you give them.')}
+      ${nav(null, '#settings/sync-help?1', 'Start')}`;
+    if (i === 1) return head('Create a private repository for each person', 'On GitHub: <b>+</b> (top right) → <b>New repository</b>. Start with yours.') + `
+      <section class="card" style="gap:2px">${steps([
+        ['Repository name', 'debt-data- plus the person’s name, e.g. <b>debt-data-will</b>.'],
+        ['Visibility: Private 🔒', 'The app refuses a public repository.'],
+        ['Tick “Add a README file”', 'The app adds data.json itself the first time you connect.'],
+        ['Create repository', 'Then repeat for each person: debt-data-briana, …'],
+      ])}</section>
+      ${tip('<b>Sharing one set of numbers?</b> If two people track the same household debts, use <b>one</b> repository for both, and give each their own token for it (Step 2). Their phones then stay in step automatically.')}
+      ${tip('<b>Never one shared repository.</b> A token can be limited to a repository, not a folder, so a shared one would let every token read everyone’s data. Add no collaborators.', true)}
+      ${gh('https://github.com/new', 'Open “New repository” on GitHub')}
+      ${nav(0, '#settings/sync-help?2')}`;
+    if (i === 2) return head('Create a token for each person', 'Profile picture → <b>Settings</b> → <b>Developer settings</b> → <b>Personal access tokens</b> → <b>Fine-grained tokens</b> → <b>Generate new token</b>.') + `
+      <section class="card" style="gap:2px">${steps([
+        ['Token name', 'Name it after the person, e.g. <b>Debt tracker – Will</b>.'],
+        ['Expiration', 'Up to 1 year. When it expires, regenerate it and paste the new one in the app.'],
+        ['Repository access', '<b>Only select repositories</b> → that person’s repository only.'],
+        ['Permissions → Repository permissions', '<b>Contents: Read and write</b>. Leave everything else on “No access”.'],
+        ['Generate token, then copy it', 'GitHub shows it only once. Keep it in your password manager.'],
+      ])}</section>
+      ${tip('<b>Handing a token over:</b> share it through a password manager, or type it into their phone yourself. Don’t send it by text, email or group chat — anyone holding it can read and change that person’s data.', true)}
+      ${gh('https://github.com/settings/personal-access-tokens/new', 'Open “New token” on GitHub')}
+      ${nav(1, '#settings/sync-help?3')}`;
+    if (i === 3) return head('Connect each person’s first device', 'On the device that has that person’s current data: <b>Settings</b> → <b>Sync</b>.') + `
+      <section class="card" style="gap:2px"><h2 style="margin-bottom:4px">Fill in the Sync card</h2>${steps([
+        ['Data repository', `That person’s own, e.g. <b>${esc(owner)}/debt-data-will</b>.`],
+        ['Access token', 'Paste that person’s token. It stays on this device only.'],
+        ['Passphrase (optional)', 'If set, only that person can read their data — you included. It must be the same on all their devices.'],
+        ['This device', 'A name like “Will’s phone”.'],
+        ['Tap Connect', 'The repository is empty, so the app offers to upload this device’s data.'],
+      ])}</section>
+      ${tip('<b>Check:</b> the Sync card turns <b>On</b> and shows “Last synced: just now”. On GitHub, the repository now has a <b>data.json</b> file.')}
+      <div class="seg"><a class="btn2 linkbtn" href="#settings/sync-help?2">‹ Back</a><a class="btn linkbtn" href="#settings">Go to Sync ›</a></div>
+      <a class="lnk" href="#settings/sync-help?4" style="align-self:center">Next: their other devices ›</a>`;
+    return head('Connect their other devices', 'On a person’s second phone or laptop: open the app link → <b>Settings</b> → <b>Sync</b>.') + `
+      <section class="card" style="gap:2px">${steps([
+        ['Same repository and token', 'The ones that person used on their first device.'],
+        ['Same passphrase', 'If they set one.'],
+        ['New device name', 'e.g. “Laptop”.'],
+        ['Tap Connect, then Load', 'The app downloads their data. From then on all their devices stay in step.'],
+      ])}</section>
+      ${tip('<b>Mixing people up is blocked:</b> a token only opens the repository it was made for, so the wrong pair is refused.')}
+      ${nav(3, '#settings/sync-help?hub', 'Owner’s guide')}`;
+  }
+
+  /* Version history (#settings/versions) */
+  let verList = null, verPage = 0, verMore = false, verErr = '', verLoading = false;
+  async function loadVersions(more) {
+    if (!syncOn() || verLoading) return;
+    verLoading = true; verErr = '';
+    try {
+      const page = more ? verPage + 1 : 1;
+      const rows = await gh(`/commits?path=${SYNC_FILE}&per_page=${SYNC_PAGE}&page=${page}`);
+      const metas = await Promise.all(rows.map((c) => readMeta(c.commit.message)));
+      const list = rows.map((c, k) => ({ sha: c.sha, at: metas[k]?.at || c.commit.committer?.date, meta: metas[k] }));
+      verList = more ? [...(verList || []), ...list] : list;
+      verPage = page; verMore = rows.length === SYNC_PAGE;
+    } catch (e) { verErr = e.code === '404' ? repoMiss(sync.repo).message : e.message; }
+    verLoading = false;
+    if (lastView === 'settings/versions') render(true);
+  }
+  function viewVersions() {
+    if (!syncOn()) return `${syncBack}<header class="page" style="margin-top:-6px"><div class="stack"><h1>Version history</h1><span class="sub">Turn on sync in Settings first.</span></div></header>`;
+    const head = `${syncBack}<header class="page" style="margin-top:-6px"><div class="stack"><h1>Version history</h1><span class="sub">🔒 ${esc(sync.repo)} · every sync is saved · newest first</span></div></header>`;
+    if (verErr && !verList) return `${head}<div class="sync-warn" role="alert">${esc(verErr)}</div><button class="btn2 block" data-vretry>Try again</button>`;
+    if (!verList) return `${head}<section class="card"><span class="small">Loading versions…</span></section>`;
+    const t = todayStr();
+    const dayLabel = (d) => (d === t ? 'Today' : d === addDaysU(t, -1) ? 'Yesterday' : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(d + 'T00:00:00').getDay()]} ${fmtDate(d).slice(0, 5)}${d.slice(0, 4) !== t.slice(0, 4) ? '/' + d.slice(2, 4) : ''}`);
+    let lastDay = null, html = '';
+    verList.forEach((x, k) => {
+      const d = ymd(new Date(x.at));
+      if (d !== lastDay) { html += `<li class="vday">${dayLabel(d)}</li>`; lastDay = d; }
+      const m = x.meta;
+      const cur = k === 0;
+      const line2 = m ? [m.device, m.debt != null ? `debt ${money0(m.debt)}` : '', m.payments != null ? `${m.payments} payment${m.payments === 1 ? '' : 's'}` : '', m.v ? `<span style="white-space:nowrap">Version ${m.v}</span>` : ''].filter(Boolean).join(' · ') : 'Details are encrypted with a passphrase this device doesn’t have';
+      html += `<li class="vrow"><span class="stack" style="gap:2px;min-width:0;flex:1">
+        <span class="row" style="gap:6px;flex-wrap:wrap"><b style="font-size:14px">${esc(clock(x.at))}</b>${cur ? '<span class="tag onbg">Current</span>' : ''}${m?.restoredFrom ? '<span class="tag goldbg">Restore</span>' : ''}</span>
+        <span style="font-size:13px">${esc(m?.what || 'Update')}</span>
+        <span class="small" style="font-size:13px">${line2}</span></span>
+        ${cur ? '' : `<button class="btn2 small-btn" data-restore="${x.sha}" data-v="${m?.v || ''}" data-at="${esc(x.at)}">Restore</button>`}</li>`;
+    });
+    return `${head}
+      <section class="card" style="gap:0"><ul class="vlist">${html}</ul>
+        ${verMore ? `<button class="btn2 block" style="margin-top:12px" data-vmore>${verLoading ? 'Loading…' : 'Show older versions'}</button>` : ''}
+        ${verErr ? `<div class="sync-warn" style="margin-top:10px">${esc(verErr)}</div>` : ''}
+      </section>
+      <div class="tipbox">${verList.length && verList[0].meta?.restoredFrom ? `Restoring never deletes anything: the versions after ${verList[0].meta.restoredFrom} are still here. Restore one of them to go forward again.` : '<b>Restoring never deletes anything.</b> It saves the old version again as a new one at the top. Newer versions stay here, so you can always go forward again.'}</div>`;
+  }
+  function bindVersions() {
+    if (!syncOn()) return;
+    if (!verList && !verLoading && !verErr) loadVersions(false);
+    app.querySelector('[data-vretry]')?.addEventListener('click', () => { verErr = ''; verList = null; render(true); loadVersions(false); });
+    app.querySelector('[data-vmore]')?.addEventListener('click', () => { loadVersions(true); render(true); });
+    app.querySelectorAll('[data-restore]').forEach((b) => b.onclick = () => restoreVersion(b.dataset.restore, Number(b.dataset.v) || null, b.dataset.at));
+  }
+  async function restoreVersion(sha, v, at) {
+    let old;
+    try { old = await readRemote(sync, sha); } catch (e) { return toast(e.message); }
+    if (!old) return toast('That version can’t be found');
+    const curDebt = totalBalanceAt(todayStr());
+    const name = v ? `version ${v}` : 'this version';
+    const latest = verList?.[0]?.meta?.v;
+    const ok = await ask({ title: `Restore ${name}?`, message: `<p>Your data goes back to how it was on <b>${esc(whenText(at))}</b>:</p><ul>${old.meta.device ? `<li><span>Saved by</span><b>${esc(old.meta.device)}</b></li>` : ''}${old.meta.debt != null ? `<li><span>Total debt</span><b>${money0(old.meta.debt)} (now ${money0(curDebt)})</b></li>` : ''}<li><span>Payments</span><b>${payCount(old.data)} (now ${payCount(state)})</b></li></ul><p>It’s saved as ${latest ? `<b>version ${latest + 1}</b>` : 'a new version'}, and the other devices load it on their next sync. ${v && latest && latest > v ? `<b>Version${latest - v > 1 ? `s ${v + 1}${latest - v > 2 ? '–' : ' and '}${latest}` : ` ${latest}`} stay${latest - v > 1 ? '' : 's'} in the history</b> — you can restore ${latest - v > 1 ? 'them' : 'it'} later.` : 'Newer versions stay in the history.'}</p>`, ok: `Restore ${name}` });
+    if (!ok) return;
+    try {
+      const r = await readRemote();
+      syncApplying = true;
+      const keepExport = state.lastExport;
+      state = { ...defaultState(), ...old.data, snapshots: old.data.snapshots, lastExport: keepExport };
+      addForm = blankForm(); migrate(); save();
+      syncApplying = false;
+      const nv = await push(r, v ? `Restored from version ${v}` : 'Restored an earlier version', { restoredFrom: v ? `version ${v}` : 'an earlier version' });
+      syncDone(); toast(`Restored ${name} · saved as version ${nv}`);
+      verList = null; render(true); loadVersions(false);
+    } catch (e) { syncApplying = false; syncFail(e); toast(e.message); render(true); }
+  }
+
+  // Sync when the app opens, comes back to the front, or goes back online.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && syncOn()) syncNow(false); });
+  window.addEventListener('online', () => { if (syncOn()) syncNow(false); });
+  // While the app is open, check for the other devices' changes every minute.
+  setInterval(() => { if (document.visibilityState === 'visible' && syncOn() && !syncBusy && sync.status !== 'paused') syncNow(false); }, 60000);
+
   /* ---------- router ---------- */
   const VIEWS = {
     home: [viewHome, bindHome],
@@ -2151,6 +2622,8 @@
     'strategy/snapshots': [viewSnapshots, bindSnapshots],
     'home/forecast': [viewHomeForecast, bindHomeForecast],
     settings: [viewSettings, bindSettings],
+    'settings/sync-help': [viewSyncHelp, () => {}],
+    'settings/versions': [viewVersions, bindVersions],
   };
   let lastView = null;
   function render(keepScroll) {
@@ -2159,11 +2632,12 @@
     const base = v.split('/')[0];
     if (v !== 'payments') payPreset = null;
     const y = window.scrollY;
+    if (v === 'settings/versions' && lastView !== v) { verList = null; verErr = ''; verMore = false; }
     app.innerHTML = VIEWS[v][0](arg);
     VIEWS[v][1](arg);
     app.querySelectorAll('[data-export]').forEach((b) => b.onclick = exportData);
     document.querySelectorAll('nav.bottom a').forEach((a) => a.dataset.view === base ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-    document.title = `${{ strategy: 'Forecast', 'strategy/inputs': 'Forecast inputs', 'strategy/how': 'How the forecast works', 'strategy/snapshots': 'Balance snapshots', 'home/forecast': 'Cash & paydown forecast' }[v] || base[0].toUpperCase() + base.slice(1)} · Debt Paydown`;
+    document.title = `${{ strategy: 'Forecast', 'strategy/inputs': 'Forecast inputs', 'strategy/how': 'How the forecast works', 'strategy/snapshots': 'Balance snapshots', 'home/forecast': 'Cash & paydown forecast', 'settings/sync-help': 'Set up sync', 'settings/versions': 'Version history' }[v] || base[0].toUpperCase() + base.slice(1)} · Debt Paydown`;
     if (keepScroll && v === lastView) window.scrollTo(0, y);
     else window.scrollTo(0, 0);
     lastView = v;
@@ -2176,6 +2650,7 @@
   // Always open on Home.
   if (location.hash && location.hash !== '#home') history.replaceState(null, '', '#home');
   render();
+  if (syncOn()) setTimeout(() => syncNow(false), 400);
 
   navigator.storage?.persisted?.().then((p) => p || navigator.storage.persist()).catch(() => {});
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
