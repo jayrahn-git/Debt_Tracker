@@ -76,6 +76,7 @@
       categories: DEFAULT_CATEGORIES.map(([id, name, type]) => ({ id, name, type, builtin: true, freq: 'once', forecast: type === 'expense' && id !== 'misc', amount: null, rep: null, desc: '', groupId: ITEM_GROUP[id] || null })),
       groups: DEFAULT_GROUPS.map(([id, name]) => ({ id, name })),
       debtSort: 'apr',
+      setDebtSort: 'name', // Settings → Your debts
       entries: [],
       strategy: 'avalanche',
       autoSkipped: [], // auto-pay entries the user deleted; never recreated
@@ -131,6 +132,7 @@
       changed = true;
     });
     if (!state.debtSort) state.debtSort = 'apr';
+    if (!state.setDebtSort) state.setDebtSort = 'name';
     // Balance snapshots (Forecast → Balance snapshots). Seed with the current cash numbers.
     if (!Array.isArray(state.snapshots)) {
       state.snapshots = [];
@@ -653,12 +655,19 @@
   }
 
   const DEBT_SORTS = { name: ['Name', 'A–Z'], apr: ['APR %', 'Highest APR first'], left: ['Amount left', 'Largest amount left first'] };
+  function sortDebts(by, t) {
+    return [...state.debts].sort((a, b) => by === 'name' ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      : by === 'apr' ? b.apr - a.apr || debtBalanceAt(b, t) - debtBalanceAt(a, t)
+        : debtBalanceAt(b, t) - debtBalanceAt(a, t) || b.apr - a.apr);
+  }
+  const sortBox = (by, attr) => `<div class="row" style="gap:8px"><span class="small">Sort</span><div class="segbox" role="group" aria-label="Sort debts by">${Object.entries(DEBT_SORTS).map(([k, [l]]) => `<button type="button" aria-pressed="${k === by}" ${attr}="${k}">${l}</button>`).join('')}</div></div>`;
+  function bindSort(attr, key) {
+    app.querySelectorAll(`[${attr}]`).forEach((b) => b.onclick = () => { state[key] = b.getAttribute(attr); if (save()) { render(true); app.querySelector(`[${attr}="${state[key]}"]`)?.focus(); } });
+  }
   function debtsCard() {
     const t = todayStr();
     const by = DEBT_SORTS[state.debtSort] ? state.debtSort : 'apr';
-    const list = [...state.debts].sort((a, b) => by === 'name' ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
-      : by === 'apr' ? b.apr - a.apr || debtBalanceAt(b, t) - debtBalanceAt(a, t)
-        : debtBalanceAt(b, t) - debtBalanceAt(a, t) || b.apr - a.apr);
+    const list = sortDebts(by, t);
     const rows = list.map((d) => {
       const bal = debtBalanceAt(d, t);
       const pct = d.balance > 0 ? Math.min(100, Math.max(0, (1 - bal / d.balance) * 100)) : 100;
@@ -667,12 +676,12 @@
     }).join('');
     return `<section class="card">
       <div class="between" style="align-items:baseline"><h2>Debts</h2><span class="small">${DEBT_SORTS[by][1]}</span></div>
-      <div class="row" style="gap:8px"><span class="small">Sort</span><div class="segbox" role="group" aria-label="Sort debts by">${Object.entries(DEBT_SORTS).map(([k, [l]]) => `<button type="button" aria-pressed="${k === by}" data-dsort="${k}">${l}</button>`).join('')}</div></div>
+      ${sortBox(by, 'data-dsort')}
       <div class="stack" style="gap:10px">${rows}</div>
     </section>`;
   }
   function bindHome() {
-    app.querySelectorAll('[data-dsort]').forEach((b) => b.onclick = () => { state.debtSort = b.dataset.dsort; if (save()) { render(true); app.querySelector(`[data-dsort="${state.debtSort}"]`)?.focus(); } });
+    bindSort('data-dsort', 'debtSort');
   }
 
   /* Inputs */
@@ -1185,14 +1194,16 @@
 
   function viewSettings() {
     const t = todayStr();
-    const list = [...state.debts].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    const sby = DEBT_SORTS[state.setDebtSort] ? state.setDebtSort : 'name';
+    const list = sortDebts(sby, t);
     return `
       <header class="page"><div class="stack"><h1>Settings</h1><span class="sub">Your debts and data</span></div></header>
       ${subnav('settings', SET_TABS)}
       ${backupBanner()}
       ${paneOpen('settings', SET_TABS, 'debts')}
       <section class="card" style="gap:4px" id="debts">
-        <div class="between" style="align-items:baseline"><h2>Your debts</h2><span class="small">A–Z · tap to edit</span></div>
+        <div class="between" style="align-items:baseline"><h2>Your debts</h2><span class="small">${DEBT_SORTS[sby][1]} · tap to edit</span></div>
+        ${sortBox(sby, 'data-ssort')}
         <span class="small" style="margin-bottom:4px">Owed = current balance after recorded payments and interest. Min. pmt and due day drive the minimums and the cash forecast.</span>
         ${list.length ? `
         <div class="dm-row dm-head lbl" aria-hidden="true"><span>Debt</span><span class="r">APR</span><span class="r">Owed</span><span class="r">Min.</span><span class="r">Due</span><span></span></div>
@@ -1252,6 +1263,7 @@
       </div>`;
   }
   function bindSettings() {
+    bindSort('data-ssort', 'setDebtSort');
     const formEl = app.querySelector('[data-form]');
     const redrawAdd = () => { formEl.innerHTML = debtFields('nd', addForm); bindDebtFields(formEl, addForm, redrawAdd, null); };
     bindDebtFields(formEl, addForm, redrawAdd, null);
@@ -1803,8 +1815,12 @@
   }
   function viewSnapshots() {
     const head = `${backLink}<header class="page" style="margin-top:-6px"><div class="stack"><h1>Balance snapshots</h1><span class="sub">Bank − revolving card, saved by Update forecast · 1 per day</span></div></header>`;
+    return head + snapshotsBody();
+  }
+  // Snapshot summary + full history; shown under the cash forecast on Forecast → Forecast.
+  function snapshotsBody() {
     const list = snapsAsc();
-    if (!list.length) return head + `<section class="card"><p class="small" style="margin:0">No snapshots yet. Enter your bank balance on Forecast and tap Update forecast — each day you do saves one.</p></section>`;
+    if (!list.length) return `<section class="card" id="snapshots"><div class="stack"><h2>Balance snapshots</h2><span class="small">Bank − revolving card · 1 per day</span></div><p class="small" style="margin:0">No snapshots yet. Enter your bank balance above and tap Update forecast — each day you do saves one.</p></section>`;
     const rows = list.map((x, i) => ({ x, prev: list[i - 1] || null })).map((r) => ({ ...r, exp: r.prev ? snapExpected(r.prev, r.x.date) : null }));
     const cmp = rows.filter((r) => r.prev);
     const on = cmp.filter((r) => snapNet(r.x) - r.exp >= -0.004).length;
@@ -1824,9 +1840,9 @@
           </div>
           ${r.prev ? `<div class="between" style="gap:8px;flex-wrap:wrap">${deltaChip(snapNet(r.x) - r.exp, r.exp)}<span class="small">expected ${money0(r.exp)} from ${fmtDate(r.prev.date).slice(0, 5)}</span></div>` : '<span class="small">First snapshot · baseline for the next one</span>'}
         </li>`).join('');
-    return head + summary + `
-      <section class="card" style="gap:0">
-        <div class="between" style="align-items:baseline;padding-bottom:8px"><h2>History</h2><span class="small">newest first · 1 per day</span></div>
+    return summary + `
+      <section class="card" id="snapshots" style="gap:0">
+        <div class="stack" style="padding-bottom:8px"><div class="between" style="align-items:baseline"><h2>Balance snapshots</h2><span class="small">${list.length} saved · newest first</span></div><span class="small">Bank − revolving card, saved by Update forecast · 1 per day</span></div>
         <ul class="snaps">${items}</ul>
       </section>
       <div class="row small" style="gap:14px;flex-wrap:wrap"><span><b class="good">▲ green</b> at or above expected</span><span><b style="color:#FF8A8A">▼ red</b> below expected</span></div>`;
@@ -2024,8 +2040,8 @@
         <span class="small">The revolving card is treated as already spent from the bank, since you pay it off right away.</span>
         <button class="btn block" data-savecash>Update forecast</button>
         <span class="small" style="margin-top:-2px">Also saves a balance snapshot for the bank “as of” date (replaces one already saved that day).</span>
-        <a class="link-btn inner" href="#strategy/snapshots"><span class="row" style="gap:10px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3 2"/></svg>Balance snapshots</span><span class="row" style="gap:8px;font-size:13px;font-weight:400;color:#C9D0F0">${state.snapshots.length} saved${CHEV}</span></a>
       </section>
+      ${snapshotsBody()}
       </div>
       ${paneOpen('strategy', FC_TABS, 'avail')}
       ${result}
@@ -2047,6 +2063,7 @@
   }
   function bindStrategy() {
     const q = (sel) => app.querySelector(sel);
+    bindSnapshots();
     q('[data-savecash]').onclick = () => {
       const opt = (sel) => { const v = q(sel).value.trim(); return v === '' ? null : parseMoney(v); };
       const bank = opt('#cf-bank'), rcc = opt('#cf-rcc'), rsv = opt('#cf-rsv');
