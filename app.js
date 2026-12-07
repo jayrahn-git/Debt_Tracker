@@ -443,25 +443,16 @@
       return `<header class="page"><div class="stack"><h1>Debt Paydown</h1><span class="sub">${monthLabel(monthKey(t), true)}</span></div></header>
         <section class="card"><div class="empty"><b style="color:#fff;font-size:16px">Welcome</b>Start by adding your debts (with minimum payments and due days) in Settings, then your income and bills on Inputs. Your dashboard appears here once debts are added.<a class="btn" href="#settings" style="display:inline-flex;align-items:center;text-decoration:none">Go to Settings</a></div></section>`;
     }
-    const start = startingDebt();
+    ensurePlan();
+    const start = state.plan?.base || startingDebt();
     const remaining = totalBalanceAt(t);
     const paid = Math.max(0, start - remaining);
     const pct = start > 0 ? Math.min(100, Math.max(0, (paid / start) * 100)) : 0;
-    const proj = project();
-    const payoffKey = proj.never ? null : monthKey(addMonths(t, proj.months));
-    const prevEnd = lastDayOfMonth(shiftMonth(monthKey(t), -1));
-    const change = round2(remaining - totalBalanceAt(prevEnd));
-    const mm = monthlyModel();
-
-    const changeTxt = change < 0 ? `<span class="small good">▼ ${money0(-change)} this month</span>`
-      : change > 0 ? `<span class="small bad">▲ ${money0(change)} this month</span>` : `<span class="small">No change this month</span>`;
-    const BASIS = { surplus: '(income − monthly expenses)', early: '(early estimate: income − expenses so far)', min: '(minimum payment)' };
-    const timeTxt = remaining <= 0 ? 'Debt-free!' : proj.noPlan ? 'No forecast yet' : proj.never ? 'Not on track' : durationText(proj.months);
-    const capTxt = proj.noPlan
-      ? noPlanHint()
-      : proj.never
-        ? `${money0(proj.cap.amount)}/mo doesn’t cover the interest — raise the minimum`
-        : `at ${money0(proj.cap.amount)}/mo ${BASIS[proj.cap.basis]}`;
+    const sf = sweepForecast();
+    let freeKey = sf?.free ? monthKey(sf.free) : null;
+    if (!freeKey) { const proj = project(); freeKey = proj.never || proj.noPlan ? null : monthKey(addMonths(t, proj.months)); }
+    const ticks = [25, 50, 75].map((p) => `<i class="tick" style="left:${p}%"></i>`).join('');
+    const tickLbl = [25, 50, 75].map((p) => `<span style="left:${p}%">${p}%</span>`).join('');
 
     return `
       <header class="page"><div class="stack"><h1>Debt Paydown</h1><span class="sub">${monthLabel(monthKey(t), true)}</span></div></header>
@@ -469,19 +460,17 @@
       <section class="card light">
         <span class="lbl">Remaining debt</span>
         <div class="row" style="align-items:baseline"><span class="big">${money0(remaining)}</span><span style="font-size:14px;color:var(--ink-muted)">of ${money0(start)}</span></div>
-        <div class="bar" role="img" aria-label="${pct.toFixed(0)} percent paid off"><div style="width:${pct}%"></div></div>
-        <div class="between" style="font-size:13px;color:var(--ink-muted);flex-wrap:wrap"><span><b style="color:var(--ink)">${pct.toFixed(0)}%</b> paid off · ${money0(paid)}</span><span>Debt-free <b style="color:var(--ink)">${remaining <= 0 ? 'now' : payoffKey ? monthLabel(payoffKey, true) : '—'}</b></span></div>
+        <div class="bar ticked" role="img" aria-label="${pct.toFixed(0)} percent paid off"><div style="width:${pct}%"></div>${ticks}</div>
+        <div class="tick-lbls" aria-hidden="true">${tickLbl}</div>
+        <div class="between" style="font-size:13px;color:var(--ink-muted);flex-wrap:wrap"><span><b style="color:var(--ink)">${pct.toFixed(0)}%</b> paid off · ${money0(paid)}</span><span>Debt-free <b style="color:var(--ink)">${remaining <= 0 ? 'now' : freeKey ? monthLabel(freeKey, true) : '—'}</b></span></div>
+        ${progressRow()}
       </section>
       <section class="grid2">
         ${cashTile()}
-        <div class="tile"><span class="lbl">Remaining</span><span class="v">${money0(remaining)}</span>${changeTxt}</div>
-        <div class="tile"><span class="lbl">Avg monthly income</span><span class="v">${money0(mm.income)}</span><span class="small">${mm.income ? (mm.rr ? `recurring + avg of ${mm.rr.months} month${mm.rr.months === 1 ? '' : 's'}` : 'recurring + this month') : 'add income on Inputs'}</span></div>
-        <div class="tile"><span class="lbl">Time to payoff</span><span class="v">${timeTxt}</span><span class="small">${remaining > 0 ? capTxt : ''}</span></div>
+        ${interestTile()}
       </section>
-      ${incomeVsExpensesCard()}
-      ${chartCard(proj)}
+      ${next14Tile()}
       ${pieCard()}
-      ${varianceCard()}
       ${debtsCard()}`;
   }
 
@@ -793,13 +782,13 @@
       <header class="page"><div class="stack"><h1>Inputs</h1><span class="sub">Recurring items post themselves. Enter one-time amounts below.</span></div></header>
       <section class="card" style="gap:2px">
         <div class="between" style="align-items:baseline;margin-bottom:6px"><h2>Recurring</h2><span class="small">tap to edit</span></div>
-        <span class="small" style="margin-bottom:4px">No History posting needed. These amounts are used everywhere: Home averages, payoff timeline and (when Forecast is on) the cash forecast on the Forecast tab.</span>
+        <span class="small" style="margin-bottom:4px">No posting needed. These amounts are used everywhere: Home averages, payoff timeline and (when Forecast is on) the cash forecast on the Forecast tab.</span>
         ${recs.length ? '<span class="small" style="font-size:11px;margin-bottom:4px">Sorted: forecast first · income before expenses · by category</span>' : ''}
         ${recs.length ? `<ul style="list-style:none;margin:0;padding:0">${recRows}</ul>
         <div class="between" style="padding:10px 12px;margin-top:6px;border-radius:12px;background:var(--field);font-size:13px"><span style="color:var(--muted)">Net recurring per month</span><b style="font-size:15px">${net >= 0 ? '+' : '−'}${money0(Math.abs(net))}</b></div>`
         : '<p class="small" style="margin:6px 0 0">No recurring items yet. Add one below with <b>Recurring</b> selected (e.g. Salary every 2 weeks, or House Rent monthly), or tap ⟩ on a one-time card to switch it.</p>'}
       </section>
-      <div class="stack" style="gap:2px;margin-top:6px"><h2 style="margin:0;font-size:16px;font-weight:900">One-time</h2><span class="small">Each Submit records a posting in History. With Forecast on, postings dated after today count in Strategy on that exact date.</span></div>
+      <div class="stack" style="gap:2px;margin-top:6px"><h2 style="margin:0;font-size:16px;font-weight:900">One-time</h2><span class="small">Each Submit records a posting in All activity. With Forecast on, postings dated after today count in Strategy on that exact date.</span></div>
       ${onces.map(onceCard).join('')}
       <section class="card dashed">
         <div class="row"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><h2>Add New Item</h2></div>
@@ -808,13 +797,13 @@
         <button class="btn block" data-newcat>Submit</button>
       </section>
       <section class="card">
-        <div class="head"><h2>Recent postings</h2><a href="#history" style="font-size:13px">See all in History</a></div>
+        <div class="head"><h2>Recent postings</h2><a href="#payments/history" style="font-size:13px">All activity</a></div>
         ${recent.length ? `<ul class="list">${recent.map((e) => `<li><span>${esc(entryLabel(e))} ${e.date > t ? SCHED : ''}<br><span class="small">${fmtDate(e.date)}</span></span><b>${signed(e)}</b></li>`).join('')}</ul>` : '<p class="small" style="margin:0">Nothing recorded yet.</p>'}
       </section>`;
   }
   const ncNote = (f) => (f.freq === 'once'
-    ? 'One-time: records a single posting in History. It won’t be kept as an item. Choose Recurring to keep it in the list above.'
-    : 'Recurring: kept in the list above and used every period. Nothing is posted to History.');
+    ? 'One-time: records a single posting in All activity. It won’t be kept as an item. Choose Recurring to keep it in the list above.'
+    : 'Recurring: kept in the list above and used every period. Nothing is posted to All activity.');
   function bindInputs() {
     const t = todayStr();
     app.querySelectorAll('[id^="date-"]').forEach((el) => el.onchange = () => { cardDates[el.id.slice(5)] = el.value; });
@@ -845,7 +834,7 @@
         const p = r.posting;
         const ok = await ask({ title: 'Confirm entry', message: `Confirming to record <b>${money(p.amount)}</b> for <b>${esc(p.name)}</b>${p.desc ? ` (${esc(p.desc)})` : ''} on <b>${fmtDate(p.date)}</b>.
           <ul><li><span>Type</span><b>${p.type === 'income' ? 'Income' : 'Expense'} · One-time</b></li><li><span>Category</span><b>${esc(groupName(p.groupId))}</b></li><li><span>Forecast</span><b>${p.forecast ? 'On' : 'Off'}</b></li></ul>
-          <p style="font-size:14px">This adds one posting to History. ${esc(p.name)} won’t be kept as an item; it counts toward ${esc(groupName(p.groupId))} on Home.</p>` });
+          <p style="font-size:14px">This adds one posting to All activity. ${esc(p.name)} won’t be kept as an item; it counts toward ${esc(groupName(p.groupId))} on Home.</p>` });
         if (!ok) return;
         state.entries.push({ id: uid(), type: p.type, categoryId: null, name: p.name, groupId: p.groupId, forecast: p.forecast, amount: p.amount, date: p.date, description: p.desc, createdAt: Date.now() });
         ncForm = blankCat();
@@ -855,7 +844,7 @@
       const c = { id: 'c_' + uid(), builtin: false, ...r.cat };
       const nx = nextOcc(c);
       const ok = await ask({ title: 'Add recurring item', message: `Add <b>${esc(c.name)}</b> (${esc(groupName(c.groupId))}): ${c.type === 'income' ? 'income' : 'expense'} of <b>${money(c.amount)}</b>, ${scheduleText(c).toLowerCase()}${nx ? `, next on ${fmtDate(nx)}` : ''}.
-        <p style="margin-top:8px;font-size:14px">Nothing is posted to History. It’s used in Home averages and the payoff timeline${c.forecast ? ', and in the Strategy cash forecast' : ''}.</p>` });
+        <p style="margin-top:8px;font-size:14px">Nothing is posted to All activity. It’s used in Home averages and the payoff timeline${c.forecast ? ', and in the Strategy cash forecast' : ''}.</p>` });
       if (!ok) return;
       state.categories.push(c);
       ncForm = blankCat();
@@ -880,7 +869,7 @@
       </div>`);
     const q = (s) => layer.querySelector(s);
     const formEl = q('[data-cform]');
-    const note = () => { q('[data-cnote]').textContent = f.freq === 'once' && isRec(c) ? 'Switching to One-time keeps the item for manual postings; past months stay as they were.' : f.freq === 'recurring' && !isRec(c) ? 'Switching to Recurring: past postings stay in History; from now on the recurring amount is used.' : ''; };
+    const note = () => { q('[data-cnote]').textContent = f.freq === 'once' && isRec(c) ? 'Switching to One-time keeps the item for manual postings; past months stay as they were.' : f.freq === 'recurring' && !isRec(c) ? 'Switching to Recurring: past postings stay in All activity; from now on the recurring amount is used.' : ''; };
     const redraw = () => { formEl.innerHTML = catFields('ce', f, false); bindCatFields(formEl, f, redraw); note(); };
     bindCatFields(formEl, f, redraw); note();
     q('[data-bg]').onclick = (ev) => { if (ev.target.hasAttribute('data-bg')) close(); };
@@ -895,7 +884,7 @@
     };
     q('[data-cdel]').onclick = async () => {
       const posts = state.entries.filter((e) => e.categoryId === c.id);
-      const ok = await ask({ title: 'Delete item?', message: `Delete <b>${esc(c.name)}</b>?${posts.length ? ` Its ${posts.length === 1 ? 'posting stays' : `${posts.length} postings stay`} in History as ${posts.length === 1 ? 'a one-time entry' : 'one-time entries'}.` : ''}`, ok: 'Delete', danger: true });
+      const ok = await ask({ title: 'Delete item?', message: `Delete <b>${esc(c.name)}</b>?${posts.length ? ` Its ${posts.length === 1 ? 'posting stays' : `${posts.length} postings stay`} in All activity as ${posts.length === 1 ? 'a one-time entry' : 'one-time entries'}.` : ''}`, ok: 'Delete', danger: true });
       if (!ok) return;
       posts.forEach((e) => { e.categoryId = null; e.name = c.name; e.groupId = c.groupId || null; e.forecast = !!c.forecast; });
       state.categories = state.categories.filter((x) => x.id !== c.id);
@@ -917,7 +906,7 @@
     const monthPays = state.entries.filter((e) => e.type === 'payment' && monthKey(e.date) === cur);
     const paidMonth = sum(monthPays.map((e) => e.amount));
     const min = totalMin();
-    const recent = state.entries.filter((e) => e.type === 'payment').sort(byNewest).slice(0, 5);
+    const recent = state.entries.filter((e) => e.date <= todayStr()).sort(byNewest).slice(0, 5);
     const diff = paidMonth - min;
     return head + `
       <section class="card">
@@ -952,11 +941,13 @@
         }).join('')}
       </section>
       <section class="card">
-        <div class="head"><h2>Recent payments</h2><a href="#history" style="font-size:13px">See all</a></div>
-        ${recent.length ? `<ul class="list">${recent.map((e) => `<li><span>${esc(debtName(e.debtId))}<br><span class="small">${fmtDate(e.date)}</span></span><b>${money(e.amount)}</b></li>`).join('')}</ul>` : '<p class="small" style="margin:0">No payments recorded yet.</p>'}
+        <div class="head"><h2>Recent activity</h2><span class="small">payments, income &amp; expenses</span></div>
+        ${recent.length ? `<ul style="list-style:none;margin:0;padding:0">${recent.map((e) => `<li><button class="hist-row" data-edit="${e.id}" aria-label="${esc(`Edit ${entryLabel(e)}, ${money(e.amount)}, ${fmtDate(e.date)}`)}"><span class="name"><span class="dot" style="background:${DOT[e.type]}"></span><span>${esc(entryLabel(e))}</span>${e.auto ? '<span class="tag income" style="font-size:10px;padding:2px 6px">AUTO</span>' : ''}</span><b class="r">${signed(e)}</b><span class="r small" style="font-size:13px">${fmtShort(e.date)}</span></button></li>`).join('')}</ul>` : '<p class="small" style="margin:0">Nothing recorded yet.</p>'}
+        <a class="btn2 block linkbtn" href="#payments/history" style="margin-top:6px">All activity ›</a>
       </section>`;
   }
   function bindPayments() {
+    app.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => openEdit(b.dataset.edit));
     const btn = app.querySelector('[data-pay]');
     if (!btn) return;
     app.querySelector('#p-date').onchange = (e) => { payDate = validDate(e.target.value) ? e.target.value : todayStr(); };
@@ -986,7 +977,8 @@
     const shown = filtered.slice(0, histLimit);
     const chip = (v, l) => `<button class="chip" aria-pressed="${histFilter === v}" data-filter="${v}">${l}</button>`;
     return `
-      <header class="page"><div class="stack"><h1>History</h1><span class="sub">Tap an entry to edit or delete it</span></div></header>
+      <a class="back" href="#payments"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>Payments</a>
+      <header class="page" style="margin-top:-6px"><div class="stack"><h1>All activity</h1><span class="sub">Tap an entry to edit or delete it</span></div></header>
       <div class="chips" role="group" aria-label="Filter">${chip('all', 'All')}${chip('income', 'Income')}${chip('expense', 'Expenses')}${chip('payment', 'Payments')}</div>
       <section class="card" style="gap:4px;padding:10px 16px">
         <div class="hist-head lbl" aria-hidden="true"><span>Item</span><span class="r">Amount</span><span class="r">Date</span></div>
@@ -1081,7 +1073,7 @@
       title: `Turn off auto-pay for ${debt.name}?`,
       message: `<b>${list.length} auto-pay entr${list.length === 1 ? 'y has' : 'ies have'}</b> already been recorded${debt.autoPaySince ? ` since ${fmtDate(debt.autoPaySince)}` : ''}:
         <ul>${list.map((e) => `<li><span>${fmtDate(e.date)}</span><b>${money(e.amount)}</b></li>`).join('')}<li class="tot"><span>Total</span><span>${money(total)}</span></li></ul>
-        They’ll stay in History. No new entries will be recorded after today. You can edit or delete any of them in History.`,
+        They’ll stay in All activity. No new entries will be recorded after today. You can edit or delete any of them in All activity (Payments).`,
       ok: 'Turn off', cancel: 'Keep on',
     });
   }
@@ -1613,7 +1605,8 @@
         let left = sweep;
         for (const x of strategyOrder(debts.filter((y) => y.bal > 0.004))) { if (left <= 0.004) break; const p = Math.min(left, x.bal); x.bal -= p; left -= p; }
         bal -= sweep;
-        months.push({ date: d, sweep, mins: round2(run.mins), interest: round2(run.interest), debt: round2(owed(debts)), bank: round2(bal) });
+        const off = debts.filter((x) => !x.off && x.bal <= 0.5).map((x) => { x.off = d; return x.d.id; });
+        months.push({ date: d, sweep, mins: round2(run.mins), interest: round2(run.interest), debt: round2(owed(debts)), bank: round2(bal), off });
         run.mins = 0; run.interest = 0;
         if (!free && owed(debts) <= 0.5) free = d;
       }
@@ -2610,12 +2603,252 @@
   // While the app is open, check for the other devices' changes every minute.
   setInterval(() => { if (document.visibilityState === 'visible' && syncOn() && !syncBusy && sync.status !== 'paused') syncNow(false); }, 60000);
 
+  /* ---------- progress vs plan, interest, next 14 days ---------- */
+  const NEWCHEV = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+  const expand = '<span class="row" style="gap:4px;font-size:12px;font-weight:700;color:#FFD88A">Click to expand' + NEWCHEV + '</span>';
+  const homeBack = '<a class="back" href="#home"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>Home</a>';
+  const monthYear = (d) => monthLabel(monthKey(d), true).replace(/^(\w{3})\w*/, '$1');
+
+  // The plan: the sweep schedule frozen on the day it was saved, so progress can be measured against it.
+  function makePlan() {
+    const sf = sweepForecast();
+    if (!sf || !sf.months.length) return null;
+    const t = todayStr();
+    const offs = {};
+    sf.months.forEach((m) => (m.off || []).forEach((id) => { offs[id] = m.date; }));
+    return { savedAt: t, start: totalBalanceAt(t), base: startingDebt(), months: sf.months.map((m) => ({ date: m.date, debt: m.debt })), free: sf.free, offs };
+  }
+  function ensurePlan() {
+    if (state.plan || !state.debts.length) return;
+    const p = makePlan();
+    if (p) { state.plan = p; save(); }
+  }
+  const planDebtAt = (plan, d) => plan.months.find((m) => m.date === d)?.debt;
+  function planChecks(plan, t = todayStr()) {
+    return plan.months.filter((m) => m.date > plan.savedAt && m.date <= t).map((m) => ({ date: m.date, plan: m.debt, actual: totalBalanceAt(m.date) }));
+  }
+  function milestones(plan) {
+    const t = todayStr(), base = plan.base || startingDebt();
+    const checks = planChecks(plan);
+    const pctAt = (debt) => (base > 0 ? (base - debt) / base * 100 : 0);
+    const out = [];
+    // debts, grouped by the month the plan pays them off
+    const groups = {};
+    for (const [id, d] of Object.entries(plan.offs || {})) { const debt = debtById(id); if (debt) (groups[d] ||= []).push(debt); }
+    for (const [d, ds] of Object.entries(groups)) {
+      const done = ds.every((x) => !isOpen(x, t));
+      let when = null;
+      if (done) {
+        const offDates = ds.map((x) => x.paidOff || checks.find((c) => debtBalanceAt(x, c.date) <= 0.004)?.date || t);
+        when = offDates.sort().pop();
+      }
+      const names = ds.map((x) => x.name);
+      out.push({ title: `${names.length > 2 ? `${names.slice(0, -1).join(', ')} & ${names.at(-1)}` : names.join(' & ')} paid off`, plan: d, done, when });
+    }
+    for (const p of [25, 50, 75]) {
+      const pm = plan.months.find((m) => pctAt(m.debt) >= p);
+      if (!pm) continue;
+      const hit = checks.find((c) => pctAt(c.actual) >= p);
+      const nowHit = pctAt(totalBalanceAt(t)) >= p;
+      out.push({ title: `${p}% paid off`, plan: pm.date, done: nowHit, when: nowHit ? (hit ? hit.date : t) : null });
+    }
+    if (plan.free) out.push({ title: 'Debt-free 🎉', plan: plan.free, done: totalBalanceAt(t) <= 0.004, when: totalBalanceAt(t) <= 0.004 ? t : null, last: true });
+    out.sort((a, b) => a.plan.localeCompare(b.plan) || (a.last ? 1 : 0) - (b.last ? 1 : 0));
+    return out;
+  }
+  function progressRow() {
+    const plan = state.plan;
+    if (!plan) return `<a class="prog-row" href="#strategy/inputs"><span class="stack" style="gap:2px;flex:1"><b style="font-size:14px">Progress vs plan</b><span>Fill in the cash forecast on Forecast to set your plan</span></span>${NEWCHEV}</a>`;
+    const checks = planChecks(plan);
+    const last = checks.at(-1);
+    const next = plan.months.find((m) => m.date > todayStr());
+    const ms = milestones(plan).find((m) => !m.done);
+    const diff = last ? round2(last.plan - last.actual) : 0;
+    const status = last ? `<span class="${diff >= 0 ? 'good-ink' : 'bad-ink'}"><b>${diff >= 0 ? 'Ahead' : 'Behind'} by ${money0(Math.abs(diff))}</b> on ${fmtDate(last.date).slice(0, 5)}</span>` : next ? `<span>First check ${fmtDate(next.date)} · plan target ${money0(next.debt)}</span>` : '';
+    return `<a class="prog-row" href="#home/progress"><span class="stack" style="gap:2px;flex:1;min-width:0"><b style="font-size:14px">Progress vs plan</b>${status}${ms ? `<span>Next milestone: <b>${esc(ms.title)}</b> · ${monthYear(ms.plan)}</span>` : ''}</span>${NEWCHEV}</a>`;
+  }
+
+  function viewProgress() {
+    const plan = state.plan;
+    const head = (sub) => `${homeBack}<header class="page" style="margin-top:-6px"><div class="stack"><h1>Progress vs plan</h1><span class="sub">${sub}</span></div></header>`;
+    if (!plan) return head('No plan yet') + `<section class="card"><span class="small" style="font-size:14px">Your plan is the monthly paydown schedule from the cash forecast. Fill in the bank balance, revolving card and reserve on Forecast, then come back.</span><a class="btn linkbtn" href="#strategy/inputs">Go to forecast inputs</a></section>`;
+    const t = todayStr(), checks = planChecks(plan), last = checks.at(-1), base = plan.base || startingDebt();
+    const now = totalBalanceAt(t);
+    const pct = base > 0 ? Math.max(0, (base - now) / base * 100) : 0;
+    const next = plan.months.find((m) => m.date > t);
+    let hero;
+    if (last) {
+      const diff = round2(last.plan - last.actual);
+      hero = `<span class="lbl">On ${fmtDate(last.date)}</span><span class="big" style="font-size:30px;color:${diff >= 0 ? '#2F7A50' : '#B3261E'}">${diff >= 0 ? 'Ahead' : 'Behind'} by ${money0(Math.abs(diff))}</span><span class="small">Debt ${money0(last.actual)} · plan said ${money0(last.plan)}. ${pct.toFixed(0)}% paid off.</span>`;
+    } else {
+      hero = `<span class="lbl">Plan saved ${fmtDate(plan.savedAt)}</span><span class="big" style="font-size:30px">${next ? `First check ${fmtDate(next.date).slice(0, 5)}` : 'On plan'}</span><span class="small">${next ? `On ${fmtDate(next.date)} the plan expects ${money0(next.debt)} owed (now ${money0(now)}). Progress is checked on the 1st of each month.` : ''}</span>`;
+    }
+    // chart: plan line + actual line
+    const pts = [{ date: plan.savedAt, debt: plan.start }, ...plan.months];
+    const act = [{ date: plan.savedAt, debt: plan.start }, ...checks.map((c) => ({ date: c.date, debt: c.actual }))];
+    if (act.at(-1).date < t) act.push({ date: t, debt: now });
+    const W = 326, L = 44, R = 318, T = 12, B = 150;
+    const d0 = new Date(plan.savedAt + 'T00:00:00').getTime(), d1 = new Date(pts.at(-1).date + 'T00:00:00').getTime();
+    const ymax = Math.max(plan.start, ...act.map((a) => a.debt)) * 1.02 || 1;
+    const step = ymax > 40000 ? 20000 : ymax > 20000 ? 10000 : ymax > 8000 ? 5000 : ymax > 4000 ? 2000 : 1000;
+    const X = (d) => L + (R - L) * ((new Date(d + 'T00:00:00').getTime() - d0) / Math.max(1, d1 - d0));
+    const Y = (v) => T + (B - T) * (1 - v / ymax);
+    const line = (xs) => 'M' + xs.map((p) => `${X(p.date).toFixed(1)},${Y(p.debt).toFixed(1)}`).join(' L');
+    let grid = '';
+    for (let v = 0; v <= ymax; v += step) grid += `<line x1="${L}" x2="${R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="rgba(255,255,255,.1)"/><text x="${L - 6}" y="${(Y(v) + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#C9D0F0">$${Math.round(v / 1000)}k</text>`;
+    const mid = pts[Math.floor(pts.length / 2)].date;
+    const xt = [[plan.savedAt, 'start'], [mid, 'middle'], [pts.at(-1).date, 'end']].map(([d, a]) => `<text x="${X(d).toFixed(1)}" y="${B + 15}" text-anchor="${a}" font-size="10" fill="#C9D0F0">${monthLabel(monthKey(d))}</text>`).join('');
+    const la = act.at(-1);
+    const chart = `<svg viewBox="0 0 ${W} 170" width="100%" role="img" aria-label="Planned debt falls from ${money0(plan.start)} to $0 by ${monthLabel(monthKey(pts.at(-1).date), true)}. Actual debt now ${money0(now)}.">${grid}
+      <path d="${line(pts)}" fill="none" stroke="#C9D0F0" stroke-width="2" stroke-dasharray="5 4"/>
+      <path d="${line(act)}" fill="none" stroke="#7EEBB0" stroke-width="3" stroke-linejoin="round"/>
+      <circle cx="${X(la.date).toFixed(1)}" cy="${Y(la.debt).toFixed(1)}" r="4.5" fill="#7EEBB0" stroke="#fff" stroke-width="1.5"/>${xt}</svg>`;
+    const rows = [...checks].reverse().map((c) => { const d = round2(c.plan - c.actual); return `<li class="pv-row"><span>${fmtDate(c.date).slice(0, 5)}</span><span class="small">${money0(c.plan)}</span><span>${money0(c.actual)}</span><b class="${d >= 0 ? 'good' : 'bad'}">${d >= 0 ? '▲ ahead' : '▼ behind'} ${money0(Math.abs(d))}</b></li>`; }).join('');
+    const ms = milestones(plan);
+    const nextIdx = ms.findIndex((m) => !m.done);
+    const msHtml = ms.map((m, i) => `<li class="ms-row"><span class="ms-dot${m.done ? ' done' : i === nextIdx ? ' next' : ''}" aria-hidden="true">${m.done ? '✓' : ''}</span><span class="stack" style="gap:1px"><b style="font-size:14px">${esc(m.title)}</b><span class="small" style="font-size:12px">${m.done ? `Done ${monthYear(m.when)}${monthKey(m.when) < monthKey(m.plan) ? ' · early' : ''}` : `Plan ${monthYear(m.plan)}${i === nextIdx ? ' · next' : ''}`}</span></span></li>`).join('');
+    return head(`Plan saved ${fmtDate(plan.savedAt)} · checked on each 1st`) + `
+      <section class="card light" style="gap:6px">${hero}</section>
+      <section class="card" style="gap:6px">
+        <div class="between" style="align-items:baseline"><h2>Debt: plan vs actual</h2><span class="row small" style="gap:10px;font-size:11px"><span class="row" style="gap:4px"><span style="width:14px;border-top:2px dashed #C9D0F0"></span>Plan</span><span class="row" style="gap:4px"><span style="width:14px;height:3px;background:#7EEBB0"></span>Actual</span></span></div>
+        ${chart}
+      </section>
+      <section class="card" style="gap:0">
+        <h2 style="margin-bottom:6px">Each 1st of the month</h2>
+        ${rows ? `<div class="pv-row head small"><span>Date</span><span>Plan</span><span>Actual</span><span>Difference</span></div><ul class="plain">${rows}</ul>` : `<span class="small">The first check is on ${next ? fmtDate(next.date) : 'the next 1st'}.</span>`}
+      </section>
+      <section class="card" style="gap:0"><h2 style="margin-bottom:6px">Milestones</h2><ul class="plain">${msHtml}</ul></section>
+      <div class="tipbox stack" style="gap:8px"><span><b>The plan</b> is the sweep schedule saved on <b>${fmtDate(plan.savedAt)}</b>. It stays fixed so you can measure against it. Start a fresh plan after a big change, like a new debt or a raise.</span><button class="btn2" data-newplan>Start a new plan from today</button></div>`;
+  }
+  function bindProgress() {
+    app.querySelector('[data-newplan]')?.addEventListener('click', async () => {
+      const p = makePlan();
+      if (!p) return toast('Fill in the cash forecast on Forecast first');
+      const ok = await ask({ title: 'Start a new plan?', message: `<p>The plan becomes today’s schedule: debt-free <b>${p.free ? monthLabel(monthKey(p.free), true) : '—'}</b>. Progress and milestones are measured from today. The old plan is replaced.</p>`, ok: 'Start new plan' });
+      if (!ok) return;
+      state.plan = p;
+      if (save()) { toast('New plan saved'); render(true); }
+    });
+  }
+
+  // Interest: estimates using balance × APR ÷ 12, the same monthly step the balances use.
+  const monthInterest = (d, at = todayStr()) => (isOpen(d, at) && d.apr > 0 ? round2(debtBalanceAt(d, at) * d.apr / 1200) : 0);
+  function interestBetween(debt, from, to) { // interest added at each monthly anniversary in (from, to]
+    if (!(debt.apr > 0)) return 0;
+    const pays = state.entries.filter((e) => e.type === 'payment' && e.debtId === debt.id && e.date > debt.asOf && e.date <= to).sort((a, b) => a.date.localeCompare(b.date));
+    const rate = debt.apr / 1200;
+    let bal = debt.balance, i = 0, total = 0;
+    for (let k = 1; k < 1200; k++) {
+      const end = addMonths(debt.asOf, k);
+      if (end > to) break;
+      if (debt.paidOff && debt.paidOff <= end) break;
+      while (i < pays.length && pays[i].date <= end) bal -= pays[i++].amount;
+      if (bal < 0) bal = 0;
+      const it = bal * rate; bal += it;
+      if (end > from) total += it;
+    }
+    return total;
+  }
+  function interestSummary() {
+    const t = todayStr();
+    const per = state.debts.filter((d) => isOpen(d, t)).map((d) => ({ d, bal: debtBalanceAt(d, t), amt: monthInterest(d, t) })).sort((a, b) => b.amt - a.amt || b.d.apr - a.d.apr);
+    const month = round2(sum(per.map((x) => x.amt)));
+    const since = state.plan?.savedAt || state.debts.map((d) => d.asOf).sort()[0] || t;
+    const paid = round2(sum(state.debts.map((d) => interestBetween(d, since, t))));
+    const sf = sweepForecast();
+    const months = sf ? sf.months.filter((m) => m.date >= t) : [];
+    const lastInt = [...months].reverse().find((m) => m.interest > 0.5);
+    const toCome = sf ? round2(sum(months.map((m) => m.interest))) : null;
+    return { per, month, since, paid, toCome, months, lastInt };
+  }
+  function interestTile() {
+    const s = interestSummary();
+    return `<a class="tile tile-link" href="#home/interest" aria-label="Interest ${money0(s.month)} a month. Open interest cost"><span class="lbl">Interest</span><span class="v">${money0(s.month)}<span style="font-size:13px;color:var(--muted)"> /mo</span></span><span class="small">≈ ${money0(s.month * 12 / 365)} a day${s.toCome != null ? ` · ${money0(s.toCome)} left on plan` : ''}</span>${expand}</a>`;
+  }
+  function viewInterest() {
+    const s = interestSummary();
+    const top = [...s.per].filter((x) => x.amt > 0).sort((a, b) => b.d.apr - a.d.apr)[0];
+    const maxAmt = Math.max(1, ...s.per.map((x) => x.amt));
+    const rows = s.per.map((x) => `<li class="int-row"><div class="between" style="gap:8px"><span><b style="font-size:14px">${esc(x.d.name)}</b> <span class="small" style="font-size:13px">· ${x.d.apr}% on ${money0(x.bal)}</span></span><b>${x.amt ? money(x.amt) : '$0'}</b></div><div class="int-bar"><div style="width:${(x.amt / maxAmt * 100).toFixed(1)}%"></div></div></li>`).join('');
+    let chart = '';
+    const ms = s.lastInt ? s.months.slice(0, s.months.indexOf(s.lastInt) + 1).slice(0, 36) : [];
+    if (ms.length) {
+      const L = 40, R = 318, T = 12, H = 110, top2 = Math.max(...ms.map((m) => m.interest)) * 1.1 || 1;
+      const stepV = top2 > 1500 ? 500 : top2 > 600 ? 200 : top2 > 300 ? 100 : 50;
+      const bw = (R - L) / ms.length;
+      const Yv = (v) => T + H * (1 - v / top2);
+      let g = '';
+      for (let v = 0; v <= top2; v += stepV) g += `<line x1="${L}" x2="${R}" y1="${Yv(v).toFixed(1)}" y2="${Yv(v).toFixed(1)}" stroke="rgba(255,255,255,.1)"/><text x="${L - 6}" y="${(Yv(v) + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#C9D0F0">$${v}</text>`;
+      const bars = ms.map((m, k) => `<rect x="${(L + k * bw + 1).toFixed(1)}" y="${Yv(m.interest).toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="${(H * m.interest / top2).toFixed(1)}" rx="2" fill="#FFB86B"><title>${monthLabel(monthKey(m.date))}: ${money0(m.interest)}</title></rect>`).join('');
+      const lab = [[0, 'start'], [Math.floor(ms.length / 2), 'middle'], [ms.length - 1, 'end']].map(([k, a]) => `<text x="${(a === 'start' ? L : a === 'end' ? R : L + k * bw + bw / 2).toFixed(1)}" y="${T + H + 16}" text-anchor="${a}" font-size="10" fill="#C9D0F0">${monthLabel(monthKey(ms[k].date))}</text>`).join('');
+      chart = `<section class="card" style="gap:6px"><h2>Monthly interest on the plan</h2><svg viewBox="0 0 326 ${T + H + 24}" width="100%" role="img" aria-label="Monthly interest on the plan falls from ${money0(ms[0].interest)} to ${money0(ms.at(-1).interest)} by ${monthLabel(monthKey(ms.at(-1).date), true)}.">${g}${bars}${lab}</svg><span class="small">Falls as the sweeps clear the debts in your strategy order (${state.strategy === 'snowball' ? 'Snowball' : 'Avalanche: highest APR first'}).</span></section>`;
+    }
+    return `${homeBack}<header class="page" style="margin-top:-6px"><div class="stack"><h1>Interest cost</h1><span class="sub">Estimates · as of ${fmtDate(todayStr())}</span></div></header>
+      <section class="card light" style="gap:4px"><span class="lbl">Interest this month</span><span class="big">${money0(s.month)}</span><span class="small" style="font-size:13px">About <b style="color:var(--ink)">${money0(s.month * 12 / 365)} a day</b> across ${s.per.filter((x) => x.amt > 0).length} debt${s.per.filter((x) => x.amt > 0).length === 1 ? '' : 's'}.${top ? ` Every $100 paid off ${esc(top.d.name)} saves about ${money(top.d.apr / 12)} a month.` : ''}</span></section>
+      <section class="grid2">
+        <div class="tile"><span class="lbl">Paid so far</span><span class="v">${money0(s.paid)}</span><span class="small">since ${fmtDate(s.since)}</span></div>
+        <div class="tile"><span class="lbl">Still to come</span><span class="v">${s.toCome != null ? money0(s.toCome) : '—'}</span><span class="small">${s.toCome == null ? 'fill in the cash forecast on Forecast' : s.lastInt ? `on the plan · last interest ${monthYear(s.lastInt.date)}` : 'on the plan'}</span></div>
+      </section>
+      <section class="card" style="gap:0"><div class="between" style="align-items:baseline;margin-bottom:4px"><h2>By debt, this month</h2><span class="small">most first</span></div><ul class="plain">${rows || '<li class="small">No open debts.</li>'}</ul></section>
+      ${chart}
+      <span class="small">Estimate: balance × APR ÷ 12. Statements use daily balances, so they can differ by a few dollars. “Paid so far” adds up each month’s estimate from your recorded balances and payments.</span>`;
+  }
+
+  // Next 14 days: Forecast-on items, card minimums and the suggested paydown.
+  function next14() {
+    const t = todayStr(), from = addDays(t, -1), to = addDays(t, 13);
+    const items = forecastEvents(from, to).map((e) => ({ date: e.date, name: e.name, amount: e.amount, kind: e.amount > 0 ? 'inc' : 'bill', sub: e.amount > 0 ? 'income' : 'bill' }));
+    const paidByDue = (d, due) => state.entries.some((e) => e.type === 'payment' && e.debtId === d.id && monthKey(e.date) === monthKey(due) && e.date <= due && e.date >= t);
+    for (const m of minsBetween(from, to, state.debts.filter((d) => isOpen(d)))) {
+      if (!m.amount || paidByDue(m.debt, m.date)) continue;
+      items.push({ date: m.date, name: m.debt.name, amount: -m.amount, kind: 'min', sub: m.debt.autoPay ? 'card minimum · auto-pay' : 'card minimum' });
+    }
+    const f = cashForecast();
+    let pay = null;
+    if (fcOk(f) && f.end >= t && f.end <= to && f.available > 0.5) { pay = { date: f.end, amount: f.available }; items.push({ date: f.end, name: 'Paydown (suggested)', amount: -f.available, kind: 'pay', sub: 'Forecast' }); }
+    const order = { inc: 0, bill: 1, min: 2, pay: 3 };
+    items.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind]);
+    const tin = round2(sum(items.filter((x) => x.amount > 0).map((x) => x.amount)));
+    const tout = round2(-sum(items.filter((x) => x.amount < 0 && x.kind !== 'pay').map((x) => x.amount)));
+    return { t, to, items, tin, tout, pay };
+  }
+  function recapCells(n) {
+    return `<div class="recaps"><div><span>Coming in</span><b class="good">+${money0(n.tin)}</b></div><div><span>Bills &amp; minimums</span><b>−${money0(n.tout)}</b></div><div><span>${n.pay ? `Paydown ${fmtDate(n.pay.date).slice(0, 5)}` : 'Paydown'}</span><b class="warn">${n.pay ? `−${money0(n.pay.amount)}` : 'none'}</b></div></div>`;
+  }
+  function next14Tile() {
+    const n = next14();
+    return `<a class="card tile-link next14" href="#home/next14" aria-label="Next 14 days: ${n.items.length} items. Open the full list">
+      <div class="between" style="align-items:baseline"><span class="lbl">Next 14 days</span><span class="small">${fmtDate(n.t).slice(0, 5)} – ${fmtDate(n.to).slice(0, 5)} · ${n.items.length} item${n.items.length === 1 ? '' : 's'}</span></div>
+      ${recapCells(n)}${expand}</a>`;
+  }
+  const DOT14 = { inc: '#7EEBB0', bill: '#C9D0F0', min: '#8FA8FF', pay: '#FFD88A' };
+  function viewNext14() {
+    const n = next14();
+    const dow = (d) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(d + 'T00:00:00').getDay()];
+    let last = null;
+    const rows = n.items.map((x) => {
+      const show = x.date !== last; last = x.date;
+      return `<li class="n14-row${show ? '' : ' same'}"><span class="small" style="line-height:1.2">${show ? `${dow(x.date)}<br>${fmtDate(x.date).slice(0, 5)}` : ''}</span><span class="row" style="gap:8px;min-width:0"><span class="dot" style="background:${DOT14[x.kind]}"></span><span class="stack" style="gap:0;min-width:0"><span class="ell">${esc(x.name)}</span><span class="small" style="font-size:11px">${x.sub}</span></span></span><b class="${x.amount > 0 ? 'good' : x.kind === 'pay' ? 'warn' : ''}">${x.amount > 0 ? '+' : '−'}${money0(Math.abs(x.amount))}</b></li>`;
+    }).join('');
+    const key = [['inc', 'Income'], ['bill', 'Bill'], ['min', 'Card minimum'], ['pay', 'Suggested paydown']].map(([k, l]) => `<span class="row" style="gap:5px"><span class="dot" style="background:${DOT14[k]}"></span>${l}</span>`).join('');
+    return `${homeBack}<header class="page" style="margin-top:-6px"><div class="stack"><h1>Next 14 days</h1><span class="sub">${fmtDate(n.t).slice(0, 5)} – ${fmtDate(n.to).slice(0, 5)} · Inputs with Forecast on, card minimums and the suggested paydown</span></div></header>
+      <section class="card" style="gap:8px">${recapCells(n)}<div class="between" style="font-size:13px"><span class="small" style="font-size:13px">Net over the 14 days</span><b>${(n.tin - n.tout - (n.pay?.amount || 0)) < 0 ? '−' : ''}${money0(Math.abs(n.tin - n.tout - (n.pay?.amount || 0)))}</b></div></section>
+      <section class="card" style="gap:4px"><h2>Upcoming charges &amp; income</h2>
+        ${rows ? `<ul class="plain">${rows}</ul>` : '<span class="small">Nothing scheduled. Turn on Forecast for items on Inputs to see them here.</span>'}
+        <a class="lnk row" href="#strategy" style="gap:4px;padding-top:4px">Full calendar on Forecast ${NEWCHEV}</a></section>
+      <div class="row small" style="gap:12px;flex-wrap:wrap;font-size:11px">${key}</div>`;
+  }
+
   /* ---------- router ---------- */
   const VIEWS = {
     home: [viewHome, bindHome],
     inputs: [viewInputs, bindInputs],
     payments: [viewPayments, bindPayments],
     history: [viewHistory, bindHistory],
+    'payments/history': [viewHistory, bindHistory],
+    'home/progress': [viewProgress, bindProgress],
+    'home/interest': [viewInterest, () => {}],
+    'home/next14': [viewNext14, () => {}],
     strategy: [viewStrategy, bindStrategy],
     'strategy/inputs': [viewForecastInputs, bindForecastInputs],
     'strategy/how': [viewHow, () => {}],
@@ -2629,6 +2862,7 @@
   function render(keepScroll) {
     let [v, arg] = location.hash.slice(1).split('?');
     if (!VIEWS[v]) v = 'home';
+    if (v === 'history') v = 'payments/history';
     const base = v.split('/')[0];
     if (v !== 'payments') payPreset = null;
     const y = window.scrollY;
@@ -2637,7 +2871,7 @@
     VIEWS[v][1](arg);
     app.querySelectorAll('[data-export]').forEach((b) => b.onclick = exportData);
     document.querySelectorAll('nav.bottom a').forEach((a) => a.dataset.view === base ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-    document.title = `${{ strategy: 'Forecast', 'strategy/inputs': 'Forecast inputs', 'strategy/how': 'How the forecast works', 'strategy/snapshots': 'Balance snapshots', 'home/forecast': 'Cash & paydown forecast', 'settings/sync-help': 'Set up sync', 'settings/versions': 'Version history' }[v] || base[0].toUpperCase() + base.slice(1)} · Debt Paydown`;
+    document.title = `${{ strategy: 'Forecast', 'strategy/inputs': 'Forecast inputs', 'strategy/how': 'How the forecast works', 'strategy/snapshots': 'Balance snapshots', 'home/forecast': 'Cash & paydown forecast', 'payments/history': 'All activity', 'home/progress': 'Progress vs plan', 'home/interest': 'Interest cost', 'home/next14': 'Next 14 days', 'settings/sync-help': 'Set up sync', 'settings/versions': 'Version history' }[v] || base[0].toUpperCase() + base.slice(1)} · Debt Paydown`;
     if (keepScroll && v === lastView) window.scrollTo(0, y);
     else window.scrollTo(0, 0);
     lastView = v;
