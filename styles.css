@@ -339,6 +339,8 @@ button.dm-row:focus-visible { outline: 2px solid #fff; outline-offset: 2px; bord
 .promo-row .chip { align-self: flex-start; }
 .promo-time { height: 6px; border-radius: 999px; background: rgba(255, 255, 255, .14); overflow: hidden; }
 .promo-time i { display: block; height: 100%; background: #FFD88A; border-radius: 999px; }
+.promo-group { background: rgba(255, 216, 138, .1); border-left: 3px solid #FFD88A; border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
+.promo-group .promo-why { opacity: .75; font-size: 11px; }
 .tag.last { background: #C9D0F0; color: #1E2550; }
 
 /* What's new (Settings → What's new) */
@@ -391,7 +393,6 @@ a.wn-card:hover, a.wn-card:focus-visible { box-shadow: inset 0 0 0 2px #FFD88A; 
 .inv-vs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .inv-vs > div { display: flex; flex-direction: column; gap: 2px; padding: 10px; border-radius: 12px; background: var(--panel-2); }
 .inv-vs b { font-size: 22px; }
-a.inv-home { text-decoration: none; color: inherit; display: flex; flex-direction: column; gap: 4px; }
 
 .banner.demo { background: #FFD88A; color: #1A1D3A; }
 .banner.demo .btn { background: #1A1D3A; color: #fff; }

@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v22'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v23'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -192,7 +192,7 @@
       .sort((a, b) => a.date.localeCompare(b.date));
     const bs = promoBuckets(debt);
     let bal = debt.balance, i = 0;
-    const payOne = (a) => { bal -= a; promoPay(bs, a); };
+    const payOne = (a) => { promoPay(bs, a, null, bal); bal -= a; };
     for (let k = 1; k < 1200; k++) {
       const end = addMonths(debt.asOf, k);
       if (end > at) break;
@@ -207,7 +207,8 @@
   /* 0% promo balances (e.g. CareCredit). debt.promos = [{ id, label, bal, start, end, kind }]:
      bal = promo balance on the debt's "as of" date; kind 'deferred' = deferred interest (all interest
      since `start` is charged if any of it is left on `end`), 'zero' = true 0% (no catch-up).
-     Payments go to the promo that ends soonest first, and promo balances are interest-free until they end. */
+     Payments go to the card's regular balance first (like the card does with the higher-APR part), then to
+     deferred promos soonest-ending first, then true 0% promos. Promo balances are interest-free until they end. */
   const promosOf = (d) => (Array.isArray(d.promos) ? d.promos : []).filter((p) => validDate(p.end) && p.bal > 0).sort((a, b) => a.end.localeCompare(b.end));
   const monthsApart = (a, b) => Math.max(0, daysBetween(a, b) / 30.4375);
   function promoBuckets(d) {
@@ -215,13 +216,16 @@
       acc: p.kind === 'deferred' && validDate(p.start) && p.start < d.asOf ? round2(p.bal * d.apr / 1200 * monthsApart(p.start, d.asOf)) : 0 }));
   }
   const copyBuckets = (bs) => bs.map((b) => ({ ...b }));
-  function promoPay(bs, amt, date) {
-    for (const b of bs) {
+  // `bal` = the debt's whole balance before this payment (its regular part is paid first); left out, all goes to promos.
+  function promoPay(bs, amt, date, bal) {
+    if (bal != null) amt -= Math.min(Math.max(0, amt), Math.max(0, bal - promoLeft(bs)));
+    for (const b of promoOrder(bs)) {
       if (b.done || amt <= 0.004 || b.rem <= 0.004) continue;
       const x = Math.min(b.rem, amt); b.rem -= x; amt -= x;
       if (b.rem <= 0.004 && !b.cleared) b.cleared = date || true;
     }
   }
+  const promoOrder = (bs) => [...bs.filter((b) => b.p.kind === 'deferred'), ...bs.filter((b) => b.p.kind !== 'deferred')];
   const promoLeft = (bs) => sum(bs.filter((b) => !b.done).map((b) => Math.max(0, b.rem)));
   // One month of interest on `bal` at interest date `date`: none on active promo balances; a deferred
   // promo that ends with a balance left adds the interest it built up since its start.
@@ -242,18 +246,18 @@
   const promoBy = (p) => addDaysU(p.end, -60);
   // Monthly paydowns left until that cut-off, counting this one (at least 1).
   const promoPaysLeft = (date, p) => Math.max(1, Math.floor(monthsApart(date, promoBy(p))) + 1);
-  // What a debt needs this month (minimum included) so each deferred promo is paid off 60 days before it ends:
-  // what is left, spread evenly over the paydowns until then. No catch-up: re-spread each month from what is left.
-  // Promos are paid soonest-ending first, so promo k needs everything ahead of it cleared too.
-  function promoNeed(bs, date) {
-    let run = 0, need = 0;
-    for (const b of bs) {
-      if (b.done || b.p.end <= date) continue;
-      run += Math.max(0, b.rem);
-      if (b.p.kind !== 'deferred') continue; // true 0%: no catch-up, so no deadline to fund
-      need = Math.max(need, run / promoPaysLeft(date, b.p));
-    }
-    return round2(need);
+  // Deadline groups for a debt's active deferred promos, soonest-ending first. The card's regular balance is paid
+  // before any promo, so it joins the first group: [{ b, regular, amt }], amt = promo left + regular (first only).
+  function promoGroups(bs, bal) {
+    const ds = bs.filter((b) => !b.done && b.p.kind === 'deferred');
+    const regular = bal == null ? 0 : round2(Math.max(0, bal - promoLeft(bs)));
+    return ds.map((b, i) => ({ b, regular: i ? 0 : regular, amt: round2(Math.max(0, b.rem) + (i ? 0 : regular)) }));
+  }
+  // What a debt needs this month (minimum included) so each deferred-promo group is paid 60 days before its promo
+  // ends: each group's balance spread evenly over the paydowns until then, added up. No catch-up: re-spread each
+  // month from what is left.
+  function promoNeed(bs, date, bal) {
+    return round2(sum(promoGroups(bs, bal).filter((g) => g.b.p.end > date).map((g) => g.amt / promoPaysLeft(date, g.b.p))));
   }
   // Effective APR for payoff ordering: a balance that is all promo counts as 0%.
   const effApr = (x) => (x.bs && x.bs.length && promoLeft(x.bs) >= x.bal - 0.5 ? 0 : x.apr);
@@ -427,7 +431,10 @@
   function promoTopUps(xs, date, left, paidThisMonth, give) {
     for (const x of [...xs].filter((y) => y.bs && y.bs.some((q) => !q.done && q.p.kind === 'deferred') && y.bal > 0.004).sort((a, b) => (a.bs.find((q) => !q.done && q.rem > 0.004)?.p.end || '9').localeCompare(b.bs.find((q) => !q.done && q.rem > 0.004)?.p.end || '9'))) {
       if (left <= 0.004) break;
-      const need = Math.min(x.bal, Math.max(0, promoNeed(x.bs, date) - (paidThisMonth(x) || 0)));
+      // The month's minimum counts toward it, unless this is a group's last paydown before its 60-day mark
+      // (the minimum may land after that mark).
+      const last = promoGroups(x.bs, x.bal).some((g) => g.b.p.end > date && g.amt > 0.004 && promoPaysLeft(date, g.b.p) === 1);
+      const need = Math.min(x.bal, Math.max(0, promoNeed(x.bs, date, x.bal) - (last ? 0 : paidThisMonth(x) || 0)));
       const p = round2(Math.min(need, left));
       if (p > 0) { give(x, p); left = round2(left - p); }
     }
@@ -452,11 +459,11 @@
       const total = sum(debts.map((x) => x.bal));
       let pay = Math.min(cap.amount, total);
       const paid = new Map();
-      const give = (x, p) => { x.bal -= p; pay -= p; promoPay(x.bs, p, md); paid.set(x, (paid.get(x) || 0) + p); };
+      const give = (x, p) => { promoPay(x.bs, p, md, x.bal); x.bal -= p; pay -= p; paid.set(x, (paid.get(x) || 0) + p); };
       for (const x of sortByAprPlain(debts)) give(x, Math.min(ruleMin(x.rule, x.bal), pay));
-      pay = promoTopUps(debts, md, pay, (x) => paid.get(x), (x, p) => { x.bal -= p; promoPay(x.bs, p, md); paid.set(x, (paid.get(x) || 0) + p); });
+      pay = promoTopUps(debts, md, pay, (x) => paid.get(x), (x, p) => { promoPay(x.bs, p, md, x.bal); x.bal -= p; paid.set(x, (paid.get(x) || 0) + p); });
       const order = strategyOrder(debts);
-      for (const x of order) { if (pay <= 0) break; const p = Math.min(x.bal, pay); x.bal -= p; pay -= p; promoPay(x.bs, p, md); }
+      for (const x of order) { if (pay <= 0) break; const p = Math.min(x.bal, pay); promoPay(x.bs, p, md, x.bal); x.bal -= p; pay -= p; }
       debts.forEach((x) => { if (x.bal < 0.005) x.bal = 0; });
       const after = sum(debts.map((x) => x.bal));
       series.push(after);
@@ -575,7 +582,6 @@
         <div class="between" style="font-size:13px;color:var(--ink-muted);flex-wrap:wrap"><span><b style="color:var(--ink)">${pct.toFixed(0)}%</b> paid off · ${money0(paid)}</span><span>Debt-free <b style="color:var(--ink)">${remaining <= 0 ? 'now' : freeKey ? monthLabel(freeKey, true) : '—'}</b></span></div>
         ${progressRow()}
       </section>
-      ${investHomeCard()}
       <section class="grid2">
         ${cashTile()}
         ${interestTile()}
@@ -598,13 +604,14 @@
     for (const d of open) {
       const now = replayDebt(d, t);
       const simX = sim.find((x) => (x.d || x.rule) === d);
+      const gs = promoGroups(now.bs, now.bal);
       for (const b of now.bs) {
         if (b.done || b.p.end <= t) continue;
-        const ahead = now.bs.filter((y) => !y.done && y.p.end <= b.p.end);
-        const need = round2(sum(ahead.map((y) => Math.max(0, y.rem))) / promoPaysLeft(t, b.p));
+        const g = gs.find((y) => y.b === b) || { regular: 0, amt: Math.max(0, b.rem) };
+        const need = round2(g.amt / promoPaysLeft(t, b.p));
         const sb = simX?.bs.find((y) => y.p.id === b.p.id && y.p.end === b.p.end);
         const stake = b.p.kind === 'deferred' ? round2(b.acc + Math.max(0, b.rem) * d.apr / 1200 * monthsApart(t, b.p.end)) : 0;
-        out.push({ d, b, rem: round2(Math.max(0, b.rem)), need, by: promoBy(b.p), cleared: sb?.cleared && sb.cleared !== true ? sb.cleared : (b.rem <= 0.004 ? t : null), charged: sb?.charged || 0, stake, min: ruleMin(d, now.bal), known: !!sb });
+        out.push({ d, b, rem: round2(Math.max(0, b.rem)), regular: g.regular, group: g.amt, need, by: promoBy(b.p), cleared: sb?.cleared && sb.cleared !== true ? sb.cleared : (b.rem <= 0.004 ? t : null), charged: sb?.charged || 0, stake, min: ruleMin(d, now.bal), known: !!sb });
       }
     }
     return out.sort((a, b) => a.b.p.end.localeCompare(b.b.p.end));
@@ -617,19 +624,20 @@
     const rows = ps.map((x) => {
       const a = f.alloc?.find((y) => y.promo && y.promo.p.id === x.b.p.id);
       const withPay = a && a.promoAfter - minsBetween(f.end, x.by > f.end ? x.by : x.b.p.end, [x.d]).length * x.min <= 0.5;
-      const ok = x.rem <= 0.004 || (x.cleared && x.cleared <= x.by && !x.charged);
+      const ok = x.group <= 0.004 || (x.cleared && x.cleared <= x.by && !x.charged);
       const name = `${esc(x.d.name)}${x.b.p.label ? ` · ${esc(x.b.p.label)}` : ''}`;
       const zero = x.b.p.kind !== 'deferred';
-      const verdict = x.rem <= 0.004 ? '<span class="chip up">✓ Paid off</span>'
+      const verdict = x.group <= 0.004 ? '<span class="chip up">✓ Paid off</span>'
         : zero ? `<span class="chip">Interest starts ${md(x.b.p.end)} at ${x.d.apr}% · ≈${money0(x.rem * x.d.apr / 1200)}/mo if unpaid · no catch-up</span>`
         : ok ? `<span class="chip up">✓ On track · cleared ${md(x.cleared)} in the forecast</span>`
           : withPay ? `<span class="chip up">✓ On track with the ${md(f.end)} paydown (${money0(a.amount)} here)</span>`
           : `<span class="chip down">▼ At risk${x.b.p.kind === 'deferred' ? ` · ≈${money0(x.charged || x.stake)} back interest on ${md(x.b.p.end)}` : ` · ${x.d.apr}% APR from ${md(x.b.p.end)}`}</span>`;
       return `<li class="promo-row">
         <div class="between" style="align-items:baseline;gap:8px"><b style="font-size:15px">${name}</b><b style="font-size:16px">${money0(x.rem)} <span class="small" style="font-weight:400">left</span></b></div>
+        ${x.regular > 0.004 ? `<div class="promo-group small">${esc(x.b.p.label || 'Promo')} ${money0(x.rem)} + regular balance ${money0(x.regular)} = <b style="color:#fff">${money0(x.group)}</b> to clear by ${md(x.by)}<span class="promo-why">Payments go to the regular balance first, so it has to be paid before this promo can be.</span></div>` : ''}
         <div class="promo-time" aria-hidden="true"><i style="width:${Math.max(3, Math.min(100, 100 * (1 - x.rem / x.b.p.bal)))}%"></i></div>
         <div class="between small" style="gap:8px;flex-wrap:wrap"><span>Ends <b style="color:#fff">${fmtDate(x.b.p.end)}</b> · ${zero ? 'true 0%' : 'deferred interest'}</span>${zero ? '' : x.by < todayStr() && x.rem > 0.004 ? `<span>Past the 60-day mark (${md(x.by)}) · pay by ${md(x.b.p.end)}</span>` : `<span>Aim to clear by ${md(x.by)}</span>`}</div>
-        ${zero ? '' : `<div class="between small" style="gap:8px;flex-wrap:wrap"><span>Needs <b style="color:#fff">${money0(x.need)}${promoPaysLeft(todayStr(), x.b.p) > 1 ? `/mo × ${promoPaysLeft(todayStr(), x.b.p)}` : ' now'}</b> · minimum ${money0(x.min)}</span>${x.rem > 0.004 ? `<span>Interest at stake ≈${money0(x.stake)}</span>` : ''}</div>`}
+        ${zero ? '' : `<div class="between small" style="gap:8px;flex-wrap:wrap"><span>Needs <b style="color:#fff">${money0(x.need)}${promoPaysLeft(todayStr(), x.b.p) > 1 ? `/mo × ${promoPaysLeft(todayStr(), x.b.p)}` : ' now'}</b> · minimum ${money0(x.min)}</span>${x.group > 0.004 ? `<span>Interest at stake ≈${money0(x.stake)}</span>` : ''}</div>`}
         ${verdict}
         ${a && !withPay && !ok ? `<span class="small">The ${md(f.end)} suggested paydown puts ${money0(a.amount)} here; it still needs more before ${md(x.b.p.end)}.</span>` : ''}
       </li>`;
@@ -1660,7 +1668,7 @@
     const subtotal = base + sum(preEv.map((e) => e.amount)) - minsSum;
     const owed = open.map((d) => {
       const r = replayDebt(d, t), pm = sum(preMins.filter((e) => e.debt === d).map((e) => e.amount));
-      promoPay(r.bs, pm);
+      promoPay(r.bs, pm, null, r.bal);
       return { d, apr: d.apr, bal: Math.max(0, r.bal - pm), bs: r.bs, minNext: d.dueDay ? ruleMin(d, r.bal) : 0 };
     });
     // After paying down, keep the balance above the reserve for the following month.
@@ -1677,8 +1685,8 @@
       const ws = owed.map((o) => ({ ...o, bs: copyBuckets(o.bs), orig: o.bal }));
       const add = (x, p, promo) => {
         const a = alloc.find((y) => y.d === x.d);
-        if (a) a.amount = round2(a.amount + p); else alloc.push({ d: x.d, amount: p, promo: promo ? x.bs.find((q) => !q.done && q.rem > 0.004) : null });
-        x.bal = round2(x.bal - p); promoPay(x.bs, p, end);
+        if (a) a.amount = round2(a.amount + p); else alloc.push({ d: x.d, amount: p, promo: promo ? promoOrder(x.bs).find((q) => !q.done && q.rem > 0.004) : null, regular: promo ? (promoGroups(x.bs, x.bal)[0]?.regular || 0) : 0 });
+        promoPay(x.bs, p, end, x.bal); x.bal = round2(x.bal - p);
       };
       // Promo deadlines first, then the payoff strategy.
       left = promoTopUps(ws, end, left, (x) => x.minNext, (x, p) => add(x, p, true));
@@ -1689,7 +1697,7 @@
         add(x, p, false);
         left = round2(left - p);
       }
-      alloc.forEach((a) => { const x = ws.find((y) => y.d === a.d); a.payoff = x.bal <= 0.005; a.leftAfter = round2(Math.max(0, x.bal)); if (a.promo) a.promoAfter = round2(Math.max(0, x.bs.find((q) => q.p.id === a.promo.p.id)?.rem || 0)); });
+      alloc.forEach((a) => { const x = ws.find((y) => y.d === a.d); a.payoff = x.bal <= 0.005; a.leftAfter = round2(Math.max(0, x.bal)); if (a.promo) a.promoAfter = round2(promoGroups(x.bs, x.bal).find((g) => g.b.p.id === a.promo.p.id)?.amt ?? Math.max(0, x.bs.find((q) => q.p.id === a.promo.p.id)?.rem || 0)); });
       closed = new Set(alloc.filter((a) => a.payoff).map((a) => a.d.id));
     }
     const postShown = postMins.concat(minsBetween(end, horizon, open.filter((d) => closed.has(d.id))).map((e) => ({ ...e, closed: true })));
@@ -1869,9 +1877,9 @@
     const pay = (ds, d, run) => { // card payments on day d; returns cash out
       let outv = 0;
       if (d <= t) {
-        for (const p of past[d] || []) { const x = ds.find((y) => y.d.id === p.debtId); if (x) { x.bal = Math.max(0, x.bal - p.amount); promoPay(x.bs, p.amount, d); } outv += p.amount; }
+        for (const p of past[d] || []) { const x = ds.find((y) => y.d.id === p.debtId); if (x) { promoPay(x.bs, p.amount, d, x.bal); x.bal = Math.max(0, x.bal - p.amount); } outv += p.amount; }
       } else {
-        for (const m of minsOn(ds, d)) { m.x.bal -= m.amount; promoPay(m.x.bs, m.amount, d); outv += m.amount; if (run) run.mins += m.amount; }
+        for (const m of minsOn(ds, d)) { promoPay(m.x.bs, m.amount, d, m.x.bal); m.x.bal -= m.amount; outv += m.amount; if (run) run.mins += m.amount; }
       }
       return outv;
     };
@@ -1890,8 +1898,8 @@
         for (let e = addDays(d, 1), nf = nextFirst(d); e < nf; e = addDays(e, 1)) { b += flows[e] || 0; b -= pay(tmp, e); lo = Math.min(lo, b); }
         const sweep = round2(Math.max(0, Math.min(lo - reserve, owed(debts))));
         let left = sweep;
-        left = promoTopUps(debts, d, left, (x) => (x.d.dueDay ? ruleMin(x.d, x.bal) : 0), (x, p) => { x.bal -= p; promoPay(x.bs, p, d); });
-        for (const x of strategyOrder(debts.filter((y) => y.bal > 0.004))) { if (left <= 0.004) break; const p = Math.min(left, x.bal); x.bal -= p; promoPay(x.bs, p, d); left -= p; }
+        left = promoTopUps(debts, d, left, (x) => (x.d.dueDay ? ruleMin(x.d, x.bal) : 0), (x, p) => { promoPay(x.bs, p, d, x.bal); x.bal -= p; });
+        for (const x of strategyOrder(debts.filter((y) => y.bal > 0.004))) { if (left <= 0.004) break; const p = Math.min(left, x.bal); promoPay(x.bs, p, d, x.bal); x.bal -= p; left -= p; }
         bal -= sweep;
         const off = debts.filter((x) => !x.off && x.bal <= 0.5).map((x) => { x.off = d; return x.d.id; });
         months.push({ date: d, sweep, mins: round2(run.mins), interest: round2(run.interest), debt: round2(owed(debts)), bank: round2(bal), off });
@@ -2246,7 +2254,7 @@
         ${f.alloc.length ? f.alloc.map((a, i) => `
           <div class="stack" style="gap:6px;padding:10px 12px;border-radius:12px;background:var(--panel-2)">
             <div class="between" style="font-size:15px"><span><b>${i + 1}. ${esc(a.d.name)}</b> · ${a.promo ? '0% promo' : `${a.d.apr}%`}</span><b>${money0(a.amount)}</b></div>
-            ${a.promo ? `<span class="tag promo" style="align-self:flex-start;font-size:10px;padding:2px 6px">PROMO DEADLINE · ENDS ${fmtShort(a.promo.p.end)}</span><span class="small" style="margin-top:-2px">Keeps ${a.promo.p.label ? esc(a.promo.p.label) : 'the promo'} ${promoBy(a.promo.p) > f.end ? `on pace to be paid off by ${fmtDate(promoBy(a.promo.p)).slice(0, 5)} (60 days early)` : `paid off before it ends ${fmtDate(a.promo.p.end).slice(0, 5)} (past the 60-day mark)`}</span>` : ''}
+            ${a.promo ? `<span class="tag promo" style="align-self:flex-start;font-size:10px;padding:2px 6px">PROMO DEADLINE · ENDS ${fmtShort(a.promo.p.end)}</span><span class="small" style="margin-top:-2px">Keeps ${a.promo.p.label ? esc(a.promo.p.label) : 'the promo'}${a.regular > 0.004 ? ` + the ${money0(a.regular)} regular balance` : ''} ${promoBy(a.promo.p) > f.end ? `on pace to be paid off by ${fmtDate(promoBy(a.promo.p)).slice(0, 5)} (60 days early)` : `paid off before it ends ${fmtDate(a.promo.p.end).slice(0, 5)} (past the 60-day mark)`}</span>` : ''}
             <div class="between"><span class="small ${a.payoff ? 'good' : ''}">${a.payoff ? 'Pays it off in full ✓ closes the debt' : `${money0(a.leftAfter)} left after this payment`}</span><button class="btn2" style="min-height:36px;padding:0 12px;font-size:13px" data-recpay="${a.d.id}" data-amt="${a.amount}">Record</button></div>
           </div>`).join('') + `<div class="between" style="font-size:14px;padding-top:4px"><span>Total paydown</span><b>${money0(f.available)}</b></div>
           <span class="small">Lowest projected bank balance afterward: ${money0(c.reserve + Math.max(0, f.lowPost + f.hold))} on ${fmtDate(f.lowDate)}. “Record” opens Payments with the amount filled in.</span>`
@@ -3036,7 +3044,7 @@
       const end = addMonths(debt.asOf, k);
       if (end > to) break;
       if (debt.paidOff && debt.paidOff <= end) break;
-      while (i < pays.length && pays[i].date <= end) { bal -= pays[i].amount; promoPay(bs, pays[i++].amount); }
+      while (i < pays.length && pays[i].date <= end) { promoPay(bs, pays[i].amount, null, bal); bal -= pays[i++].amount; }
       if (bal < 0) bal = 0;
       const it = promoMonth(bs, bal, debt.apr, end); bal += it;
       if (end > from) total += it;
@@ -3174,14 +3182,6 @@
     const t = todayStr(); const sf = sweepForecast();
     if (sf?.free) return sf.free;
     const p = project(); return p.never || p.noPlan ? null : addMonths(t, p.months);
-  }
-  function investHomeCard() {
-    const c = invCfg(); const free = invFree(); const extra = Math.round(paymentCapacity().amount || 0); const t = todayStr();
-    if (!free || extra <= 0) return '';
-    const rate = invRate(c); const yrs = Math.max(1, Math.round(15 - invMonths(t, free) / 12)); const g = invGrow(extra, rate, yrs);
-    return `<a class="card inv-home" href="#invest" id="inv-home"><div class="between"><h2>What’s waiting for you</h2>${CHEV}</div>
-      <span class="small">After debt-free in ${monthLabel(monthKey(free), true)}, investing your ${money0(extra)}/mo at ~${rate}% could grow to</span>
-      <b class="inv-gain" style="font-size:24px">${money0(g.bal)} by ${monthLabel(monthKey(addMonths(t, 180)), true)}</b></a>`;
   }
   /* ---- Sample data (prototype) ----
      Replaces everything with made-up data that shows every feature, with ~10 weeks of history.
