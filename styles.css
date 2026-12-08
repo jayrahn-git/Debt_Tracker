@@ -329,3 +329,14 @@ button.dm-row:focus-visible { outline: 2px solid #fff; outline-offset: 2px; bord
 
 .tabpane { display: flex; flex-direction: column; gap: 14px; }
 .tabpane[hidden] { display: none; }
+
+/* 0% promo balances */
+.tag.promo { background: #FFD88A; color: #1E2550; }
+.promo-edit { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .14); }
+.promo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.promo-row { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; border-top: 1px solid rgba(255, 255, 255, .1); }
+.promo-row:first-child { border-top: 0; padding-top: 4px; }
+.promo-row .chip { align-self: flex-start; }
+.promo-time { height: 6px; border-radius: 999px; background: rgba(255, 255, 255, .14); overflow: hidden; }
+.promo-time i { display: block; height: 100%; background: #FFD88A; border-radius: 999px; }
+.tag.last { background: #C9D0F0; color: #1E2550; }

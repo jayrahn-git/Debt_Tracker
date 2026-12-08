@@ -73,7 +73,7 @@
       version: 1,
       debts: [],
       incomes: [],
-      categories: DEFAULT_CATEGORIES.map(([id, name, type]) => ({ id, name, type, builtin: true, freq: 'once', forecast: type === 'expense' && id !== 'misc', amount: null, rep: null, desc: '', groupId: ITEM_GROUP[id] || null })),
+      categories: DEFAULT_CATEGORIES.map(([id, name, type]) => ({ id, name, type, builtin: true, freq: 'once', forecast: true, amount: null, rep: null, desc: '', groupId: ITEM_GROUP[id] || null })),
       groups: DEFAULT_GROUPS.map(([id, name]) => ({ id, name })),
       debtSort: 'apr',
       setDebtSort: 'name', // Settings → Your debts
@@ -110,7 +110,7 @@
       if (c.freq) return;
       changed = true;
       c.freq = 'once'; c.amount = null; c.rep = null; c.desc = c.desc || '';
-      c.forecast = c.id === 'paycheck' ? false : c.type === 'expense';
+      c.forecast = true;
       if (c.id === 'paycheck' && c.name === 'Received Paycheck') c.name = 'Other Income';
     });
     // "Expected monthly income" (old Strategy setting) becomes a recurring Salary item on Inputs.
@@ -133,6 +133,9 @@
     });
     if (!state.debtSort) state.debtSort = 'apr';
     if (!state.setDebtSort) state.setDebtSort = 'name';
+    // Every input is forecast (the per-item Forecast toggle was removed in v15).
+    state.categories.forEach((c) => { if (!c.forecast) { c.forecast = true; changed = true; } });
+    state.entries.forEach((e) => { if (e.forecast === false) { e.forecast = true; changed = true; } });
     // Balance snapshots (Forecast → Balance snapshots). Seed with the current cash numbers.
     if (!Array.isArray(state.snapshots)) {
       state.snapshots = [];
@@ -176,21 +179,77 @@
   function debtBalanceAt(debt, at) {
     if (debt.paidOff && debt.paidOff <= at) return 0;
     if (at <= debt.asOf) return debt.balance;
+    return replayDebt(debt, at).bal;
+  }
+  // Replays a debt from its "as of" balance to `at`: payments (promo balances first), then a month of
+  // interest at each monthly anniversary. Returns { bal, bs } where bs are its promo buckets at `at`.
+  function replayDebt(debt, at) {
     const pays = state.entries
       .filter((e) => e.type === 'payment' && e.debtId === debt.id && e.date > debt.asOf && e.date <= at)
       .sort((a, b) => a.date.localeCompare(b.date));
-    const rate = debt.apr / 100 / 12;
+    const bs = promoBuckets(debt);
     let bal = debt.balance, i = 0;
+    const payOne = (a) => { bal -= a; promoPay(bs, a); };
     for (let k = 1; k < 1200; k++) {
       const end = addMonths(debt.asOf, k);
       if (end > at) break;
-      while (i < pays.length && pays[i].date <= end) bal -= pays[i++].amount;
+      while (i < pays.length && pays[i].date <= end) payOne(pays[i++].amount);
       if (bal < 0) bal = 0;
-      bal += bal * rate;
+      bal += promoMonth(bs, bal, debt.apr, end);
     }
-    while (i < pays.length) bal -= pays[i++].amount;
-    return Math.max(0, round2(bal));
+    while (i < pays.length) payOne(pays[i++].amount);
+    return { bal: Math.max(0, round2(bal)), bs };
   }
+
+  /* 0% promo balances (e.g. CareCredit). debt.promos = [{ id, label, bal, start, end, kind }]:
+     bal = promo balance on the debt's "as of" date; kind 'deferred' = deferred interest (all interest
+     since `start` is charged if any of it is left on `end`), 'zero' = true 0% (no catch-up).
+     Payments go to the promo that ends soonest first, and promo balances are interest-free until they end. */
+  const promosOf = (d) => (Array.isArray(d.promos) ? d.promos : []).filter((p) => validDate(p.end) && p.bal > 0).sort((a, b) => a.end.localeCompare(b.end));
+  const monthsApart = (a, b) => Math.max(0, daysBetween(a, b) / 30.4375);
+  function promoBuckets(d) {
+    return promosOf(d).map((p) => ({ p, rem: p.bal, done: p.end <= d.asOf, charged: 0, cleared: null,
+      acc: p.kind === 'deferred' && validDate(p.start) && p.start < d.asOf ? round2(p.bal * d.apr / 1200 * monthsApart(p.start, d.asOf)) : 0 }));
+  }
+  const copyBuckets = (bs) => bs.map((b) => ({ ...b }));
+  function promoPay(bs, amt, date) {
+    for (const b of bs) {
+      if (b.done || amt <= 0.004 || b.rem <= 0.004) continue;
+      const x = Math.min(b.rem, amt); b.rem -= x; amt -= x;
+      if (b.rem <= 0.004 && !b.cleared) b.cleared = date || true;
+    }
+  }
+  const promoLeft = (bs) => sum(bs.filter((b) => !b.done).map((b) => Math.max(0, b.rem)));
+  // One month of interest on `bal` at interest date `date`: none on active promo balances; a deferred
+  // promo that ends with a balance left adds the interest it built up since its start.
+  function promoMonth(bs, bal, apr, date) {
+    let extra = 0;
+    for (const b of bs) {
+      if (b.done) continue;
+      if (b.p.end <= date) {
+        b.done = true;
+        if (b.rem > 0.5 && b.p.kind === 'deferred') { extra += b.acc; b.charged = round2(b.acc); }
+        continue;
+      }
+      if (b.p.kind === 'deferred') b.acc += Math.max(0, b.rem) * apr / 1200;
+    }
+    return Math.max(0, bal - promoLeft(bs)) * apr / 1200 + extra;
+  }
+  // Extra (on top of minimums) a debt needs this month so each promo is cleared a month before it ends.
+  // Promos are paid soonest-ending first, so promo k needs everything ahead of it cleared too.
+  function promoNeed(bs, date) {
+    let run = 0, need = 0;
+    for (const b of bs) {
+      if (b.done || b.p.end <= date) continue;
+      run += Math.max(0, b.rem);
+      if (b.p.kind !== 'deferred') continue; // true 0%: no catch-up, so no deadline to fund
+      const months = Math.max(1, Math.ceil(monthsApart(date, b.p.end)) - 1);
+      need = Math.max(need, run / months);
+    }
+    return round2(need);
+  }
+  // Effective APR for payoff ordering: a balance that is all promo counts as 0%.
+  const effApr = (x) => (x.bs && x.bs.length && promoLeft(x.bs) >= x.bal - 0.5 ? 0 : x.apr);
   const totalBalanceAt = (at) => round2(sum(state.debts.map((d) => debtBalanceAt(d, at))));
   const startingDebt = () => round2(sum(state.debts.map((d) => d.balance)));
   const isOpen = (d, at = todayStr()) => !(d.paidOff && d.paidOff <= at) && debtBalanceAt(d, at) > 0.004;
@@ -349,13 +408,30 @@
 
   const sortByAprPlain = (xs) => [...xs].sort((a, b) => b.apr - a.apr || b.bal - a.bal);
   // Order for money above the minimums: Avalanche = highest APR (then balance); Snowball = smallest balance.
-  const strategyOrder = (xs) => (state.strategy === 'snowball' ? [...xs].sort((a, b) => a.bal - b.bal || b.apr - a.apr) : sortByAprPlain(xs));
+  // Payoff order for extra money: the strategy for regular debts, then "last in line" debts by highest APR.
+  const isLast = (x) => !!(x.d || x.rule || x).lastInLine;
+  const strategyOrder = (xs) => {
+    const main = xs.filter((x) => !isLast(x)), last = xs.filter(isLast);
+    const byApr = (a, b) => effApr(b) - effApr(a) || a.bal - b.bal;
+    return (state.strategy === 'snowball' ? [...main].sort((a, b) => a.bal - b.bal || effApr(b) - effApr(a)) : [...main].sort(byApr)).concat([...last].sort(byApr));
+  };
+  // Pays promo deadlines first: each debt with a promo gets what keeps it on schedule (less what it
+  // already got this month). Returns what is left of `left`; calls give(x, amount) for each top-up.
+  function promoTopUps(xs, date, left, paidThisMonth, give) {
+    for (const x of [...xs].filter((y) => y.bs && y.bs.some((q) => !q.done && q.p.kind === 'deferred') && y.bal > 0.004).sort((a, b) => (a.bs.find((q) => !q.done && q.rem > 0.004)?.p.end || '9').localeCompare(b.bs.find((q) => !q.done && q.rem > 0.004)?.p.end || '9'))) {
+      if (left <= 0.004) break;
+      const need = Math.min(x.bal, Math.max(0, promoNeed(x.bs, date) - (paidThisMonth(x) || 0)));
+      const p = round2(Math.min(need, left));
+      if (p > 0) { give(x, p); left = round2(left - p); }
+    }
+    return left;
+  }
 
   // Month-by-month forecast from today. series[k] = principal left after k months,
   // ints[k] = interest charged in month k+1.
   function project() {
     const t = todayStr();
-    const debts = state.debts.filter((d) => isOpen(d, t)).map((d) => ({ bal: debtBalanceAt(d, t), apr: d.apr, rule: d }));
+    const debts = state.debts.filter((d) => isOpen(d, t)).map((d) => { const r = replayDebt(d, t); return { bal: r.bal, apr: d.apr, rule: d, bs: r.bs }; });
     const cap = paymentCapacity();
     const series = [sum(debts.map((x) => x.bal))];
     const ints = [];
@@ -363,17 +439,21 @@
     if (cap.amount <= 0) return { never: true, noPlan: true, series, ints, cap };
     for (let m = 1; m <= 600; m++) {
       let interest = 0;
-      debts.forEach((x) => { const i = x.bal * x.apr / 100 / 12; x.bal += i; interest += i; });
+      const md = addMonths(t, m);
+      debts.forEach((x) => { const i = promoMonth(x.bs, x.bal, x.apr, md); x.bal += i; interest += i; });
       ints.push(interest);
       const total = sum(debts.map((x) => x.bal));
       let pay = Math.min(cap.amount, total);
-      for (const x of sortByAprPlain(debts)) { const p = Math.min(ruleMin(x.rule, x.bal), pay); x.bal -= p; pay -= p; }
+      const paid = new Map();
+      const give = (x, p) => { x.bal -= p; pay -= p; promoPay(x.bs, p, md); paid.set(x, (paid.get(x) || 0) + p); };
+      for (const x of sortByAprPlain(debts)) give(x, Math.min(ruleMin(x.rule, x.bal), pay));
+      pay = promoTopUps(debts, md, pay, (x) => paid.get(x), (x, p) => { x.bal -= p; promoPay(x.bs, p, md); paid.set(x, (paid.get(x) || 0) + p); });
       const order = strategyOrder(debts);
-      for (const x of order) { if (pay <= 0) break; const p = Math.min(x.bal, pay); x.bal -= p; pay -= p; }
+      for (const x of order) { if (pay <= 0) break; const p = Math.min(x.bal, pay); x.bal -= p; pay -= p; promoPay(x.bs, p, md); }
       debts.forEach((x) => { if (x.bal < 0.005) x.bal = 0; });
       const after = sum(debts.map((x) => x.bal));
       series.push(after);
-      if (after <= 0) return { months: m, series, ints, cap };
+      if (after <= 0) return { months: m, series, ints, cap, promos: debts };
       if (m >= 12 && after >= series[m - 12]) return { never: true, series, ints, cap };
     }
     return { never: true, series, ints, cap };
@@ -487,6 +567,7 @@
         <div class="between" style="font-size:13px;color:var(--ink-muted);flex-wrap:wrap"><span><b style="color:var(--ink)">${pct.toFixed(0)}%</b> paid off · ${money0(paid)}</span><span>Debt-free <b style="color:var(--ink)">${remaining <= 0 ? 'now' : freeKey ? monthLabel(freeKey, true) : '—'}</b></span></div>
         ${progressRow()}
       </section>
+      ${promoCard()}
       <section class="grid2">
         ${cashTile()}
         ${interestTile()}
@@ -495,6 +576,61 @@
       ${next14Tile()}
       ${pieCard()}
       ${debtsCard()}`;
+  }
+
+  // Home: 0% promo deadlines, soonest first, with the forecast's verdict for each.
+  function promoStatus() {
+    const t = todayStr();
+    const open = state.debts.filter((d) => isOpen(d, t) && promosOf(d).some((q) => q.end > t));
+    if (!open.length) return [];
+    const sf = sweepForecast();
+    const sim = sf?.promos || project().promos || [];
+    const out = [];
+    for (const d of open) {
+      const now = replayDebt(d, t);
+      const simX = sim.find((x) => (x.d || x.rule) === d);
+      for (const b of now.bs) {
+        if (b.done || b.p.end <= t) continue;
+        const ahead = now.bs.filter((y) => !y.done && y.p.end <= b.p.end);
+        const months = Math.max(1, Math.ceil(monthsApart(t, b.p.end)) - 1);
+        const need = round2(sum(ahead.map((y) => Math.max(0, y.rem))) / months);
+        const sb = simX?.bs.find((y) => y.p.id === b.p.id && y.p.end === b.p.end);
+        const stake = b.p.kind === 'deferred' ? round2(b.acc + Math.max(0, b.rem) * d.apr / 1200 * monthsApart(t, b.p.end)) : 0;
+        out.push({ d, b, rem: round2(Math.max(0, b.rem)), need, by: addMonths(b.p.end, -1), cleared: sb?.cleared && sb.cleared !== true ? sb.cleared : (b.rem <= 0.004 ? t : null), charged: sb?.charged || 0, stake, min: ruleMin(d, now.bal), known: !!sb });
+      }
+    }
+    return out.sort((a, b) => a.b.p.end.localeCompare(b.b.p.end));
+  }
+  function promoCard() {
+    const ps = promoStatus();
+    if (!ps.length) return '';
+    const md = (x) => fmtDate(x).slice(0, 5);
+    const f = cashForecast();
+    const rows = ps.map((x) => {
+      const a = f.alloc?.find((y) => y.promo && y.promo.p.id === x.b.p.id);
+      const withPay = a && a.promoAfter - minsBetween(f.end, x.b.p.end, [x.d]).length * x.min <= 0.5;
+      const ok = x.rem <= 0.004 || (x.cleared && x.cleared <= x.b.p.end && !x.charged);
+      const name = `${esc(x.d.name)}${x.b.p.label ? ` · ${esc(x.b.p.label)}` : ''}`;
+      const zero = x.b.p.kind !== 'deferred';
+      const verdict = x.rem <= 0.004 ? '<span class="chip up">✓ Paid off</span>'
+        : zero ? `<span class="chip">Interest starts ${md(x.b.p.end)} at ${x.d.apr}% · ≈${money0(x.rem * x.d.apr / 1200)}/mo if unpaid · no catch-up</span>`
+        : ok ? `<span class="chip up">✓ On track · cleared ${md(x.cleared)} in the forecast</span>`
+          : withPay ? `<span class="chip up">✓ On track with the ${md(f.end)} paydown (${money0(a.amount)} here)</span>`
+          : `<span class="chip down">▼ At risk${x.b.p.kind === 'deferred' ? ` · ≈${money0(x.charged || x.stake)} back interest on ${md(x.b.p.end)}` : ` · ${x.d.apr}% APR from ${md(x.b.p.end)}`}</span>`;
+      return `<li class="promo-row">
+        <div class="between" style="align-items:baseline;gap:8px"><b style="font-size:15px">${name}</b><b style="font-size:16px">${money0(x.rem)} <span class="small" style="font-weight:400">left</span></b></div>
+        <div class="promo-time" aria-hidden="true"><i style="width:${Math.max(3, Math.min(100, 100 * (1 - x.rem / x.b.p.bal)))}%"></i></div>
+        <div class="between small" style="gap:8px;flex-wrap:wrap"><span>Ends <b style="color:#fff">${fmtDate(x.b.p.end)}</b> · ${zero ? 'true 0%' : 'deferred interest'}</span>${zero ? '' : `<span>Aim to clear by ${md(x.by)}</span>`}</div>
+        ${zero ? '' : `<div class="between small" style="gap:8px;flex-wrap:wrap"><span>Needs <b style="color:#fff">${money0(x.need)}/mo</b> · minimum ${money0(x.min)}</span>${x.rem > 0.004 ? `<span>Interest at stake ≈${money0(x.stake)}</span>` : ''}</div>`}
+        ${verdict}
+        ${a && !withPay && !ok ? `<span class="small">The ${md(f.end)} suggested paydown puts ${money0(a.amount)} here; it still needs more before ${md(x.b.p.end)}.</span>` : ''}
+      </li>`;
+    }).join('');
+    return `<section class="card" id="promos" style="gap:8px">
+      <div class="between" style="align-items:baseline"><h2>0% promo deadlines</h2><span class="small">soonest first</span></div>
+      <span class="small">Deferred-interest promos charge all the interest since they started if any balance is left, so the paydown and sweep fund them first to clear each a month early. True 0% promos just start charging the APR when they end.</span>
+      <ul class="promo-list">${rows}</ul>
+    </section>`;
   }
 
   function noPlanHint() {
@@ -686,13 +822,13 @@
 
   /* Inputs */
   const CHEV = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#C9D0F0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
-  const pills = (c) => `<span class="tag ${c.type === 'income' ? 'income' : ''}">${c.type === 'income' ? 'Income' : 'Expense'}</span>${c.forecast ? '<span class="tag fc">Forecast</span>' : '<span class="tag nofc">No forecast</span>'}`;
+  const pills = (c) => `<span class="tag ${c.type === 'income' ? 'income' : ''}">${c.type === 'income' ? 'Income' : 'Expense'}</span>`;
   const cardDates = {}; // posting date chosen on each one-time card
-  const blankCat = () => ({ name: '', groupId: '', type: 'expense', freq: 'once', amount: '', date: todayStr(), desc: '', forecast: false,
+  const blankCat = () => ({ name: '', groupId: '', type: 'expense', freq: 'once', amount: '', date: todayStr(), desc: '', forecast: true,
     every: 'monthly', mode: 'weekday', day: '', weekday: dowOf(todayStr()), d1: '', d2: '', start: todayStr() });
   const catToForm = (c) => {
     const r = c.rep || {};
-    return { name: c.name, groupId: c.groupId || '', type: c.type, freq: c.freq || 'once', amount: c.amount ? c.amount.toFixed(2) : '', date: todayStr(), desc: c.desc || '', forecast: !!c.forecast,
+    return { name: c.name, groupId: c.groupId || '', type: c.type, freq: c.freq || 'once', amount: c.amount ? c.amount.toFixed(2) : '', date: todayStr(), desc: c.desc || '', forecast: true,
       every: r.every || 'monthly', mode: r.mode || 'weekday', day: r.day ? String(r.day) : '', weekday: r.weekday ?? dowOf(todayStr()),
       d1: r.d1 ? String(r.d1) : '', d2: r.d2 ? String(r.d2) : '', start: r.start || todayStr() };
   };
@@ -726,11 +862,7 @@
         ${!rec ? date('date', 'Posting date') : ''}
       </div>` : ''}
       ${rep}
-      ${showAmt ? `<div class="stack"><label class="f" for="${p}-desc">Description (optional)</label><div class="fld"><input id="${p}-desc" data-f="desc" maxlength="60" placeholder="Optional note" value="${esc(f.desc)}"></div></div>` : ''}
-      <div class="between" style="gap:12px;padding:10px 12px;border-radius:10px;background:var(--field)">
-        <div class="stack" style="gap:2px"><span style="font-size:14px;font-weight:700" id="${p}-fclbl">Forecast</span><span class="small">${rec ? 'Included in the cash forecast on each posting date.' : posting ? 'Counts in the Strategy cash forecast on its posting date if that’s after today.' : 'Postings dated after today count in the cash forecast on the Forecast tab on their date.'}</span></div>
-        <button type="button" class="switch" role="switch" aria-checked="${f.forecast}" aria-labelledby="${p}-fclbl" data-fc></button>
-      </div>`;
+      ${showAmt ? `<div class="stack"><label class="f" for="${p}-desc">Description (optional)</label><div class="fld"><input id="${p}-desc" data-f="desc" maxlength="60" placeholder="Optional note" value="${esc(f.desc)}"></div></div>` : ''}`;
   }
   function bindCatFields(root, f, rerender) {
     root.querySelectorAll('[data-f]').forEach((el) => { el.addEventListener('input', () => { f[el.dataset.f] = el.value; }); el.addEventListener('change', () => { f[el.dataset.f] = el.value; }); });
@@ -743,20 +875,18 @@
       const [k, v] = b.dataset.set.split(':');
       if (k === 'weekday') { f.weekday = Number(v); if (validDate(f.start)) f.start = alignTo(f.start, f.weekday); }
       else {
-        if (k === 'freq' && f.freq !== v) f.forecast = v === 'recurring';
         f[k] = v;
         if ((k === 'every' || k === 'mode') && byWeekday(f) && validDate(f.start)) f.weekday = dowOf(f.start);
       }
       rerender();
     });
-    root.querySelector('[data-fc]').onclick = () => { f.forecast = !f.forecast; rerender(); };
   }
   function validateCat(f, posting, self) {
     const name = f.name.trim();
     const label = name || 'This item';
     if (!name) return { error: 'Enter an item name' };
     if (state.categories.some((c) => c !== self && c.name.toLowerCase() === name.toLowerCase())) return { error: `${name} already exists — use its card` };
-    const out = { name, groupId: f.groupId || null, type: f.type, freq: f.freq, forecast: !!f.forecast };
+    const out = { name, groupId: f.groupId || null, type: f.type, freq: f.freq, forecast: true };
     if (f.freq === 'once') {
       if (!posting) return { cat: { ...out, amount: null, rep: null, desc: '' } };
       const amt = parseMoney(f.amount);
@@ -782,8 +912,8 @@
   function viewInputs() {
     const t = todayStr();
     const order = (a, b) => (a.type === b.type ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) : a.type === 'income' ? -1 : 1);
-    // Recurring: Forecast on first, then income before expenses, then by Category, then item name.
-    const recs = state.categories.filter(isRec).sort((a, b) => (b.forecast - a.forecast) || (a.type === b.type ? 0 : a.type === 'income' ? -1 : 1)
+    // Recurring: income before expenses, then by Category, then item name.
+    const recs = state.categories.filter(isRec).sort((a, b) => (a.type === b.type ? 0 : a.type === 'income' ? -1 : 1)
       || groupName(a.groupId).localeCompare(groupName(b.groupId), undefined, { sensitivity: 'base' }) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
     const onces = state.categories.filter((c) => !isRec(c)).sort((a, b) => (a.type === b.type ? 0 : a.type === 'income' ? -1 : 1));
     const recent = state.entries.filter((e) => e.type !== 'payment').sort(byNewest).slice(0, 6);
@@ -791,15 +921,14 @@
     const net = recurringMonthly('income') - recurringMonthly('expense');
     const recRows = recs.map((c, i) => {
       const nx = nextOcc(c);
-      const head = i === 0 || recs[i - 1].forecast !== c.forecast ? `<li class="rec-group ${c.forecast ? 'on' : ''}">${c.forecast ? 'In forecast' : 'Not in forecast'}</li>` : '';
-      return `${head}<li><button class="rec-row" data-editcat="${c.id}" aria-label="Edit ${esc(c.name)}, ${esc(groupName(c.groupId))}">
+      return `<li><button class="rec-row" data-editcat="${c.id}" aria-label="Edit ${esc(c.name)}, ${esc(groupName(c.groupId))}">
         <span class="stack" style="gap:3px;min-width:0"><b style="font-size:15px">${esc(c.name)}</b><span class="small">${esc(groupName(c.groupId))}</span><span class="row" style="gap:5px;flex-wrap:wrap;margin-top:2px">${pills(c)}</span></span>
         <span class="stack r" style="gap:3px;align-items:flex-end"><b style="font-size:15px" class="${c.type === 'income' ? 'good' : ''}">${c.type === 'income' ? '+' : '−'}${money(c.amount)}</b><span class="small" style="font-size:11px">${scheduleText(c)}<br>${nx ? `Next ${fmtDate(nx).slice(0, 5)}` : 'Ended'}</span></span>
         ${CHEV}</button></li>`;
     }).join('');
     const onceCard = (c) => {
       const avg = rr?.avg[c.id];
-      const note = c.forecast ? 'Forecast on · future-dated postings count on their date' : c.type === 'income' ? 'Not forecast: bonuses and one-offs won’t inflate the cash forecast' : 'Not forecast';
+      const note = 'Future-dated postings count in the cash forecast on their date';
       return `
         <div class="card" style="gap:8px">
           <div class="between"><span class="stack" style="gap:2px"><label for="amt-${c.id}" style="font-size:15px;font-weight:700">${esc(c.name)}</label><span class="small">${esc(groupName(c.groupId))}</span></span><span class="row" style="gap:5px">${pills(c)}<button class="icon-btn" style="min-width:32px" data-editcat="${c.id}" aria-label="Edit ${esc(c.name)}">${CHEV}</button></span></div>
@@ -814,15 +943,15 @@
       ${paneOpen('inputs', INP_TABS, 'recurring')}
       <section class="card" style="gap:2px" id="recurring">
         <div class="between" style="align-items:baseline;margin-bottom:6px"><h2>Recurring</h2><span class="small">tap to edit</span></div>
-        <span class="small" style="margin-bottom:4px">No posting needed. These amounts are used everywhere: Home averages, payoff timeline and (when Forecast is on) the cash forecast on the Forecast tab.</span>
-        ${recs.length ? '<span class="small" style="font-size:11px;margin-bottom:4px">Sorted: forecast first · income before expenses · by category</span>' : ''}
+        <span class="small" style="margin-bottom:4px">No posting needed. These amounts are used everywhere: Home averages, payoff timeline and the cash forecast on the Forecast tab.</span>
+        ${recs.length ? '<span class="small" style="font-size:11px;margin-bottom:4px">Sorted: income before expenses · by category</span>' : ''}
         ${recs.length ? `<ul style="list-style:none;margin:0;padding:0">${recRows}</ul>
         <div class="between" style="padding:10px 12px;margin-top:6px;border-radius:12px;background:var(--field);font-size:13px"><span style="color:var(--muted)">Net recurring per month</span><b style="font-size:15px">${net >= 0 ? '+' : '−'}${money0(Math.abs(net))}</b></div>`
         : '<p class="small" style="margin:6px 0 0">No recurring items yet. Add one below with <b>Recurring</b> selected (e.g. Salary every 2 weeks, or House Rent monthly), or tap ⟩ on a one-time card to switch it.</p>'}
       </section>
       </div>
       ${paneOpen('inputs', INP_TABS, 'onetime')}
-      <div class="stack" style="gap:2px;margin-top:6px" id="onetime"><h2 style="margin:0;font-size:16px;font-weight:900">One-time</h2><span class="small">Each Submit records a posting in All activity. With Forecast on, postings dated after today count in Strategy on that exact date.</span></div>
+      <div class="stack" style="gap:2px;margin-top:6px" id="onetime"><h2 style="margin:0;font-size:16px;font-weight:900">One-time</h2><span class="small">Each Submit records a posting in All activity. Postings dated after today count in the cash forecast on that exact date.</span></div>
       ${onces.map(onceCard).join('')}
       </div>
       ${paneOpen('inputs', INP_TABS, 'addnew')}
@@ -852,7 +981,7 @@
       const desc = app.querySelector('#desc-' + cat.id)?.value.trim() || '';
       if (!(amt > 0)) { toast('Enter an amount greater than $0'); input.focus(); return; }
       if (!validDate(date)) { toast('Pick a posting date'); return; }
-      const future = date > t ? `<p style="margin-top:8px;font-size:14px">It’s dated after today, so it shows as <b>Scheduled</b> until then${cat.forecast ? ' and counts in the cash forecast on the Forecast tab on that date' : ''}.</p>` : '';
+      const future = date > t ? `<p style="margin-top:8px;font-size:14px">It’s dated after today, so it shows as <b>Scheduled</b> until then and counts in the cash forecast on the Forecast tab on that date.</p>` : '';
       const ok = await ask({ title: 'Confirm entry', message: `Confirming to record <b>${money(amt)}</b> for <b>${esc(cat.name)}</b>${desc ? ` (${esc(desc)})` : ''} on ${fmtDate(date)}.${future}` });
       if (!ok) return;
       state.entries.push({ id: uid(), type: cat.type, categoryId: cat.id, amount: amt, date, description: desc, createdAt: Date.now() });
@@ -870,7 +999,7 @@
       if (r.posting) {
         const p = r.posting;
         const ok = await ask({ title: 'Confirm entry', message: `Confirming to record <b>${money(p.amount)}</b> for <b>${esc(p.name)}</b>${p.desc ? ` (${esc(p.desc)})` : ''} on <b>${fmtDate(p.date)}</b>.
-          <ul><li><span>Type</span><b>${p.type === 'income' ? 'Income' : 'Expense'} · One-time</b></li><li><span>Category</span><b>${esc(groupName(p.groupId))}</b></li><li><span>Forecast</span><b>${p.forecast ? 'On' : 'Off'}</b></li></ul>
+          <ul><li><span>Type</span><b>${p.type === 'income' ? 'Income' : 'Expense'} · One-time</b></li><li><span>Category</span><b>${esc(groupName(p.groupId))}</b></li></ul>
           <p style="font-size:14px">This adds one posting to All activity. ${esc(p.name)} won’t be kept as an item; it counts toward ${esc(groupName(p.groupId))} on Home.</p>` });
         if (!ok) return;
         state.entries.push({ id: uid(), type: p.type, categoryId: null, name: p.name, groupId: p.groupId, forecast: p.forecast, amount: p.amount, date: p.date, description: p.desc, createdAt: Date.now() });
@@ -881,7 +1010,7 @@
       const c = { id: 'c_' + uid(), builtin: false, ...r.cat };
       const nx = nextOcc(c);
       const ok = await ask({ title: 'Add recurring item', message: `Add <b>${esc(c.name)}</b> (${esc(groupName(c.groupId))}): ${c.type === 'income' ? 'income' : 'expense'} of <b>${money(c.amount)}</b>, ${scheduleText(c).toLowerCase()}${nx ? `, next on ${fmtDate(nx)}` : ''}.
-        <p style="margin-top:8px;font-size:14px">Nothing is posted to All activity. It’s used in Home averages and the payoff timeline${c.forecast ? ', and in the Strategy cash forecast' : ''}.</p>` });
+        <p style="margin-top:8px;font-size:14px">Nothing is posted to All activity. It’s used in Home averages and the payoff timeline, and in the cash forecast.</p>` });
       if (!ok) return;
       state.categories.push(c);
       ncForm = blankCat();
@@ -1117,11 +1246,13 @@
 
   /* Settings */
   const TRASH = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>';
-  const blankForm = () => ({ name: '', balance: '', apr: '', asOf: todayStr(), paidOff: '', dueDay: '', minType: '$', minValue: '', minFloor: '', autoPay: false, autoPaySince: todayStr() });
+  const blankForm = () => ({ name: '', balance: '', apr: '', asOf: todayStr(), paidOff: '', dueDay: '', minType: '$', minValue: '', minFloor: '', autoPay: false, autoPaySince: todayStr(), promos: [], lastInLine: false });
   const toForm = (d) => ({
     name: d.name, balance: d.balance.toFixed(2), apr: String(d.apr), asOf: d.asOf, paidOff: d.paidOff || '', dueDay: d.dueDay ? String(d.dueDay) : '',
     minType: d.minType || '$', minValue: d.minValue ? String(d.minValue) : '', minFloor: d.minFloor ? String(d.minFloor) : '',
     autoPay: !!d.autoPay, autoPaySince: d.autoPaySince || todayStr(),
+    lastInLine: !!d.lastInLine,
+    promos: (d.promos || []).map((p) => ({ id: p.id, label: p.label || '', bal: p.bal ? p.bal.toFixed(2) : '', start: p.start || '', end: p.end || '', kind: p.kind || 'deferred' })),
   });
   let addForm = blankForm();
 
@@ -1143,6 +1274,11 @@
           <div class="${fld}">${f.minType === '$' ? pre('$') : ''}<input id="${p}-min" data-f="minValue" inputmode="decimal" placeholder="${f.minType === '$' ? '0.00' : '0.0'}" value="${esc(f.minValue)}">${f.minType === '%' ? pre('%') : ''}</div></div>
       </div>
       ${f.minType === '%' ? `<div class="between"><label${lab} for="${p}-floor">…but at least (floor)</label><div class="${fld}" style="width:140px">${pre('$')}<input id="${p}-floor" data-f="minFloor" inputmode="decimal" placeholder="0.00" value="${esc(f.minFloor)}"></div></div>` : ''}
+      ${promoFields(p, f, fld, lab, light)}
+      <div class="between" style="gap:12px;padding:10px 12px;border-radius:10px;background:${light ? '#EEF0FA' : 'var(--field)'}">
+        <div class="stack" style="gap:2px"><span style="font-size:14px;font-weight:700" id="${p}-lilbl">Last in line</span><span class="small">Extra payments skip this debt until the others are paid off; it just gets its minimum. Last-in-line debts are paid highest APR first.</span></div>
+        <button type="button" class="switch" role="switch" aria-checked="${!!f.lastInLine}" aria-labelledby="${p}-lilbl" data-lil></button>
+      </div>
       <div class="stack" style="gap:8px;padding:10px 12px;border-radius:10px;background:${light ? '#EEF0FA' : 'var(--field)'}">
         <div class="between" style="gap:12px">
           <div class="stack" style="gap:2px"><span style="font-size:14px;font-weight:700" id="${p}-aplbl">Auto-pay</span><span class="small">Records the minimum as a payment on each due date.</span></div>
@@ -1151,10 +1287,36 @@
         ${f.autoPay ? `<div class="between"><label${lab} for="${p}-since">Starting from</label><div class="${fld}" style="width:170px"><input id="${p}-since" data-f="autoPaySince" type="date" value="${esc(f.autoPaySince)}"></div></div>` : ''}
       </div>`;
   }
+  function promoFields(p, f, fld, lab, light) {
+    const pre = (x) => `<span class="pre" aria-hidden="true">${x}</span>`;
+    const rows = f.promos.map((q, i) => `
+      <div class="promo-edit">
+        <div class="between"><b style="font-size:13px">Promo ${i + 1}</b><button type="button" class="icon-btn" data-prm="${i}" aria-label="Remove promo ${i + 1}">${TRASH}</button></div>
+        <div class="${fld}"><input id="${p}-pl${i}" data-pf="${i}:label" maxlength="30" placeholder="Label, e.g. Dental 12-mo" aria-label="Promo ${i + 1} label" value="${esc(q.label)}"></div>
+        <div class="grid2" style="gap:8px">
+          <div class="stack"><label${lab} for="${p}-ps${i}">Promo started</label><div class="${fld}"><input id="${p}-ps${i}" data-pf="${i}:start" type="date" value="${esc(q.start)}"></div></div>
+          <div class="stack"><label${lab} for="${p}-pe${i}">Promo ends</label><div class="${fld}"><input id="${p}-pe${i}" data-pf="${i}:end" type="date" value="${esc(q.end)}"></div></div>
+          <div class="stack"><label${lab} for="${p}-pb${i}">Promo balance</label><div class="${fld}">${pre('$')}<input id="${p}-pb${i}" data-pf="${i}:bal" inputmode="decimal" placeholder="0.00" value="${esc(q.bal)}"></div></div>
+          <div class="stack"><span${lab}>Type</span><div class="seg-mini" role="group" aria-label="Promo ${i + 1} type" style="align-self:flex-start;margin-top:4px">${[['deferred', 'Deferred'], ['zero', 'True 0%']].map(([k, l]) => `<button type="button" class="mtog" style="width:auto;padding:0 10px" aria-pressed="${q.kind === k}" data-pk="${i}:${k}">${l}</button>`).join('')}</div></div>
+        </div>
+        <span class="small" style="font-size:11px">${q.kind === 'zero' ? 'True 0%: no interest until it ends; anything left then starts at the APR above.' : 'Deferred interest: if any of it is left on the end date, all interest since it started (at the APR above) is charged.'}</span>
+      </div>`).join('');
+    return `
+      <div class="stack" style="gap:8px;padding:10px 12px;border-radius:10px;background:${light ? '#EEF0FA' : 'var(--field)'}">
+        <div class="stack" style="gap:2px"><span style="font-size:14px;font-weight:700">0% promo balances</span><span class="small">From your statement, as of the “balance as of” date. Payments go to the promo that ends soonest first. Deferred-interest promos are targeted to be cleared a month early.</span></div>
+        ${rows}
+        <button type="button" class="btn2" style="min-height:38px;font-size:13px" data-padd>+ Add a promo balance</button>
+      </div>`;
+  }
   // Wires a debtFields block. `rerender` redraws it (min type and auto-pay change the layout).
   function bindDebtFields(root, f, rerender, existing) {
     root.querySelectorAll('[data-f]').forEach((el) => el.addEventListener('input', () => { f[el.dataset.f] = el.value; }));
     root.querySelectorAll('[data-mt]').forEach((b) => b.onclick = () => { f.minType = b.dataset.mt; rerender(); });
+    root.querySelectorAll('[data-pf]').forEach((el) => { const [i, k] = el.dataset.pf.split(':'); const set = () => { f.promos[i][k] = el.value; }; el.addEventListener('input', set); el.addEventListener('change', set); });
+    root.querySelectorAll('[data-pk]').forEach((b) => b.onclick = () => { const [i, k] = b.dataset.pk.split(':'); f.promos[i].kind = k; rerender(); });
+    root.querySelectorAll('[data-prm]').forEach((b) => b.onclick = () => { f.promos.splice(Number(b.dataset.prm), 1); rerender(); });
+    root.querySelector('[data-lil]').onclick = () => { f.lastInLine = !f.lastInLine; rerender(); };
+    root.querySelector('[data-padd]').onclick = () => { f.promos.push({ id: 'p_' + uid(), label: '', bal: '', start: '', end: '', kind: 'deferred' }); rerender(); };
     root.querySelector('[data-ap]').onclick = async () => {
       if (f.autoPay && existing?.autoPay) {
         const ok = await confirmAutopayOff(existing);
@@ -1184,8 +1346,18 @@
     if (f.autoPay && due === null) return { error: `${label}: auto-pay needs a payment due day` };
     if (f.autoPay && !(mv > 0)) return { error: `${label}: auto-pay needs a Min. pmt` };
     if (f.autoPay && !validDate(f.autoPaySince)) return { error: `${label}: pick the auto-pay start date` };
+    const promos = [];
+    for (const [i, q] of (f.promos || []).entries()) {
+      const pb = parseMoney(q.bal), pl = q.label.trim() || `Promo ${i + 1}`;
+      if (!(pb > 0)) return { error: `${label} · ${pl}: enter the promo balance` };
+      if (!validDate(q.end)) return { error: `${label} · ${pl}: enter the promo end date` };
+      if (q.start && !validDate(q.start)) return { error: `${label} · ${pl}: promo start date is invalid` };
+      if (q.start && q.start >= q.end) return { error: `${label} · ${pl}: the promo must start before it ends` };
+      promos.push({ id: q.id || 'p_' + uid(), label: q.label.trim(), bal: round2(pb), start: q.start || null, end: q.end, kind: q.kind === 'zero' ? 'zero' : 'deferred' });
+    }
+    if (sum(promos.map((q) => q.bal)) > bal + 0.5) return { error: `${label}: promo balances add up to more than the balance` };
     return { debt: { name: f.name.trim(), balance: bal, apr: round2(apr), asOf: f.asOf, paidOff: f.paidOff || null, dueDay: due,
-      minType: f.minType, minValue: round2(mv), minFloor: round2(fl), autoPay: !!f.autoPay, autoPaySince: f.autoPay ? f.autoPaySince : null } };
+      minType: f.minType, minValue: round2(mv), minFloor: round2(fl), autoPay: !!f.autoPay, autoPaySince: f.autoPay ? f.autoPaySince : null, promos, lastInLine: !!f.lastInLine } };
   }
   function afterDebtChange(msg) {
     const n = runAutopay();
@@ -1210,7 +1382,7 @@
         <ul style="list-style:none;margin:0;padding:0">${list.map((d) => {
           const closed = !isOpen(d, t);
           return `<li><button class="dm-row" data-editdebt="${d.id}" aria-label="Edit ${esc(d.name)}">
-            <span class="stack" style="gap:3px;min-width:0"><b>${esc(d.name)}</b>${d.autoPay ? '<span><span class="tag income" style="font-size:10px;padding:2px 6px">AUTO-PAY</span></span>' : ''}<span class="small" style="font-size:11px">${minRuleText(d)}<br>Updated ${fmtShort(d.updatedAt || d.asOf)}</span></span>
+            <span class="stack" style="gap:3px;min-width:0"><b>${esc(d.name)}</b>${d.autoPay || d.lastInLine || promosOf(d).some((q) => q.end > t) ? `<span class="row" style="gap:4px;flex-wrap:wrap">${d.autoPay ? '<span class="tag income" style="font-size:10px;padding:2px 6px">AUTO-PAY</span>' : ''}${promosOf(d).filter((q) => q.end > t).slice(0, 1).map((q) => `<span class="tag promo" style="font-size:10px;padding:2px 6px">0% PROMO · ENDS ${fmtShort(q.end)}</span>`).join('')}${d.lastInLine ? '<span class="tag last" style="font-size:10px;padding:2px 6px">LAST IN LINE</span>' : ''}</span>` : ''}<span class="small" style="font-size:11px">${minRuleText(d)}<br>Updated ${fmtShort(d.updatedAt || d.asOf)}</span></span>
             <span class="r">${d.apr}%</span>
             <b class="r">${closed ? '<span class="good">Paid off</span>' : money0(debtBalanceAt(d, t))}</b>
             <b class="r">${closed ? '—' : money0(debtMin(d))}</b>
@@ -1444,7 +1616,11 @@
     const lp = lowPoint([...preEv, ...minCh(preMins)], start);
     const lowPre = { v: base + lp.v, date: lp.date };
     const subtotal = base + sum(preEv.map((e) => e.amount)) - minsSum;
-    const owed = open.map((d) => ({ d, apr: d.apr, bal: Math.max(0, debtBalanceAt(d, t) - sum(preMins.filter((e) => e.debt === d).map((e) => e.amount))) }));
+    const owed = open.map((d) => {
+      const r = replayDebt(d, t), pm = sum(preMins.filter((e) => e.debt === d).map((e) => e.amount));
+      promoPay(r.bs, pm);
+      return { d, apr: d.apr, bal: Math.max(0, r.bal - pm), bs: r.bs, minNext: d.dueDay ? ruleMin(d, r.bal) : 0 };
+    });
     // After paying down, keep the balance above the reserve for the following month.
     // Two passes: a debt paid off by the suggestion has no later minimum.
     const horizon = addMonths(end, 1);
@@ -1456,13 +1632,22 @@
       hold = Math.max(0, -low.v);
       available = Math.max(0, round2(subtotal - hold));
       let left = available; alloc = [];
-      for (const x of strategyOrder(owed.map((o) => ({ ...o })))) {
+      const ws = owed.map((o) => ({ ...o, bs: copyBuckets(o.bs), orig: o.bal }));
+      const add = (x, p, promo) => {
+        const a = alloc.find((y) => y.d === x.d);
+        if (a) a.amount = round2(a.amount + p); else alloc.push({ d: x.d, amount: p, promo: promo ? x.bs.find((q) => !q.done && q.rem > 0.004) : null });
+        x.bal = round2(x.bal - p); promoPay(x.bs, p, end);
+      };
+      // Promo deadlines first, then the payoff strategy.
+      left = promoTopUps(ws, end, left, (x) => x.minNext, (x, p) => add(x, p, true));
+      for (const x of strategyOrder(ws)) {
         if (left <= 0.004) break;
         const p = round2(Math.min(x.bal, left));
         if (p <= 0) continue;
-        alloc.push({ d: x.d, amount: p, payoff: p >= x.bal - 0.005, leftAfter: round2(Math.max(0, x.bal - p)) });
+        add(x, p, false);
         left = round2(left - p);
       }
+      alloc.forEach((a) => { const x = ws.find((y) => y.d === a.d); a.payoff = x.bal <= 0.005; a.leftAfter = round2(Math.max(0, x.bal)); if (a.promo) a.promoAfter = round2(Math.max(0, x.bs.find((q) => q.p.id === a.promo.p.id)?.rem || 0)); });
       closed = new Set(alloc.filter((a) => a.payoff).map((a) => a.d.id));
     }
     const postShown = postMins.concat(minsBetween(end, horizon, open.filter((d) => closed.has(d.id))).map((e) => ({ ...e, closed: true })));
@@ -1542,7 +1727,7 @@
 
   function cashFlowCard(f) {
     const seg = `<div class="segbox" role="group" aria-label="Range">${[4, 8, 12].map((w) => `<button type="button" aria-pressed="${cfWeeks === w}" data-weeks="${w}">${w} weeks</button>`).join('')}</div>`;
-    const head = `<div class="stack"><h2>Cash flow forecast</h2><span class="small">Projected bank balance (after the revolving card) with Forecast-on items, minimums and the suggested paydown</span></div>`;
+    const head = `<div class="stack"><h2>Cash flow forecast</h2><span class="small">Projected bank balance (after the revolving card) with your Inputs, minimums and the suggested paydown</span></div>`;
     if (!fcOk(f)) return `<section class="card">${head}<p class="small" style="margin:0">Fill in the cash forecast above to see the chart.</p></section>`;
     const start = f.start, end = addDays(start, cfWeeks * 7);
     const reserve = state.cash.reserve;
@@ -1636,15 +1821,15 @@
     for (const e of forecastEvents(start, last)) flows[e.date] = (flows[e.date] || 0) + e.amount;
     const past = {};
     for (const p of paidOut(start, t < start ? start : t)) (past[p.date] ||= []).push(p);
-    const debts = state.debts.filter((d) => isOpen(d, start)).map((d) => ({ d, apr: d.apr, bal: debtBalanceAt(d, start) }));
+    const debts = state.debts.filter((d) => isOpen(d, start)).map((d) => { const r = replayDebt(d, start); return { d, apr: d.apr, bal: r.bal, bs: r.bs }; });
     const owed = (ds) => sum(ds.map((x) => Math.max(0, x.bal)));
     const minsOn = (ds, d) => ds.filter((x) => x.bal > 0.004 && x.d.dueDay && dueInMonth(x.d, monthKey(d)) === d).map((x) => ({ x, amount: ruleMin(x.d, x.bal) }));
     const pay = (ds, d, run) => { // card payments on day d; returns cash out
       let outv = 0;
       if (d <= t) {
-        for (const p of past[d] || []) { const x = ds.find((y) => y.d.id === p.debtId); if (x) x.bal = Math.max(0, x.bal - p.amount); outv += p.amount; }
+        for (const p of past[d] || []) { const x = ds.find((y) => y.d.id === p.debtId); if (x) { x.bal = Math.max(0, x.bal - p.amount); promoPay(x.bs, p.amount, d); } outv += p.amount; }
       } else {
-        for (const m of minsOn(ds, d)) { m.x.bal -= m.amount; outv += m.amount; if (run) run.mins += m.amount; }
+        for (const m of minsOn(ds, d)) { m.x.bal -= m.amount; promoPay(m.x.bs, m.amount, d); outv += m.amount; if (run) run.mins += m.amount; }
       }
       return outv;
     };
@@ -1654,16 +1839,17 @@
     let free = owed(debts) <= 0.004 ? start : null;
     for (let i = 1, d = addDays(start, 1); d <= last; i++, d = addDays(d, 1)) {
       const first = d.endsWith('-01');
-      if (first && d >= t) for (const x of debts) if (x.bal > 0) { const it = x.bal * x.apr / 1200; x.bal += it; run.interest += it; }
+      if (first && d >= t) for (const x of debts) if (x.bal > 0) { const it = promoMonth(x.bs, x.bal, x.apr, d); x.bal += it; run.interest += it; }
       bal += flows[d] || 0;
       bal -= pay(debts, d, run);
       if (first && d >= t && owed(debts) > 0.004) {
         // lowest balance until the day before the next 1st, without a sweep
-        const tmp = debts.map((x) => ({ ...x })); let b = bal, lo = bal;
+        const tmp = debts.map((x) => ({ ...x, bs: copyBuckets(x.bs) })); let b = bal, lo = bal;
         for (let e = addDays(d, 1), nf = nextFirst(d); e < nf; e = addDays(e, 1)) { b += flows[e] || 0; b -= pay(tmp, e); lo = Math.min(lo, b); }
         const sweep = round2(Math.max(0, Math.min(lo - reserve, owed(debts))));
         let left = sweep;
-        for (const x of strategyOrder(debts.filter((y) => y.bal > 0.004))) { if (left <= 0.004) break; const p = Math.min(left, x.bal); x.bal -= p; left -= p; }
+        left = promoTopUps(debts, d, left, (x) => (x.d.dueDay ? ruleMin(x.d, x.bal) : 0), (x, p) => { x.bal -= p; promoPay(x.bs, p, d); });
+        for (const x of strategyOrder(debts.filter((y) => y.bal > 0.004))) { if (left <= 0.004) break; const p = Math.min(left, x.bal); x.bal -= p; promoPay(x.bs, p, d); left -= p; }
         bal -= sweep;
         const off = debts.filter((x) => !x.off && x.bal <= 0.5).map((x) => { x.off = d; return x.d.id; });
         months.push({ date: d, sweep, mins: round2(run.mins), interest: round2(run.interest), debt: round2(owed(debts)), bank: round2(bal), off });
@@ -1674,7 +1860,7 @@
       if (i >= H && d >= t && (free || months.length >= 120)) break;
     }
     const at = (day) => { let v = series[0][1]; for (const p of series) { if (p[0] > day) break; v = p[1]; } return v; };
-    const v = { start, end: addDays(start, H), reserve, series: series.filter((p) => p[0] <= addDays(start, H)), months, free, today: start > t ? series[0][1] : at(t), todayDate: start > t ? start : t };
+    const v = { promos: debts, start, end: addDays(start, H), reserve, series: series.filter((p) => p[0] <= addDays(start, H)), months, free, today: start > t ? series[0][1] : at(t), todayDate: start > t ? start : t };
     sweepCache = { key, v };
     return v;
   }
@@ -1724,7 +1910,7 @@
     const aria = `Expected bank balance for 13 weeks from ${fmtDate(sf.start)}: starts ${money0(pts[0][1])}, lowest ${money0(low[1])} on ${fmtDate(low[0])}, ${money0(endV)} on ${fmtDate(sf.end)}. ${money0(swept)} swept to debt. Reserve ${money0(reserve)}.`;
     const chart = `
       <section class="card">
-        <div class="stack"><h2>Expected bank balance · 13 weeks</h2><span class="small">Daily, from bank − revolving card on ${md(sf.start)} (${money0(c.bank)} − ${money0(c.revolving || 0)}). Forecast-on items and minimums; extra cash goes to debt on each 1st.</span></div>
+        <div class="stack"><h2>Expected bank balance · 13 weeks</h2><span class="small">Daily, from bank − revolving card on ${md(sf.start)} (${money0(c.bank)} − ${money0(c.revolving || 0)}). Inputs and minimums; extra cash goes to debt on each 1st.</span></div>
         <svg viewBox="0 0 ${W} 180" width="100%" role="img" aria-label="${esc(aria)}">
           ${grid}
           <path d="${path} H${R} V${Y(Math.max(ymin, 0)).toFixed(1)} H${L} Z" fill="rgba(143,168,255,.22)"/>
@@ -1746,7 +1932,7 @@
           <div class="stack" style="gap:2px"><span>On ${md(sf.end)}</span><b style="font-size:15px;color:#fff">${money0(endV)}</b><span>end of 13 weeks</span></div>
           <div class="stack" style="gap:2px"><span>Swept to debt</span><b style="font-size:15px;color:#FFD88A">${money0(swept)}</b><span>${sw.filter((m) => m.sweep >= 0.5).length} sweep${sw.filter((m) => m.sweep >= 0.5).length === 1 ? '' : 's'}</span></div>
         </div>
-        ${below ? `<p style="margin:0;font-size:13px;color:#FF9E9E;font-weight:700">Heads up: the balance is projected to drop below your reserve on ${fmtDate(below[0])}, before any sweep can help. Check your Forecast-on items and the reserve.</p>` : ''}
+        ${below ? `<p style="margin:0;font-size:13px;color:#FF9E9E;font-weight:700">Heads up: the balance is projected to drop below your reserve on ${fmtDate(below[0])}, before any sweep can help. Check your Inputs and the reserve.</p>` : ''}
       </section>`;
     // Paydown schedule
     const sched = [];
@@ -1830,7 +2016,7 @@
       <section class="card light" style="gap:6px">
         <span class="lbl">Since ${fmtDate(list[0].date)}</span>
         <div class="between" style="align-items:baseline;flex-wrap:wrap"><span style="font-size:15px"><b style="font-size:22px;font-weight:900">${on} of ${cmp.length}</b> on par or better</span><span style="font-size:14px;color:var(--ink-muted)">Net drift <b style="color:${drift >= 0 ? '#2F7A50' : '#A8322B'}">${drift >= 0 ? '+' : '−'}${money0(Math.abs(drift))}</b></span></div>
-        <span class="small">Each snapshot is compared with the one before it, rolled forward by your Forecast-on items, minimums and recorded payments.</span>
+        <span class="small">Each snapshot is compared with the one before it, rolled forward by your Inputs, minimums and recorded payments.</span>
       </section>` : '';
     const items = [...rows].reverse().map((r, i) => `
         <li class="snap">
@@ -1994,7 +2180,8 @@
     else {
       const names = (evs) => evs.map((e) => `${esc(e.name)} ${fmtDate(e.date).slice(0, 5)}`).join(', ');
       const preNames = f.preMins.map((e) => `${esc(e.debt.name)} ${fmtDate(e.date).slice(0, 5)}`).join(', ');
-      const order = s === 'snowball' ? 'Snowball: smallest balance first' : 'Avalanche: highest APR first';
+      const lastN = state.debts.filter((d) => d.lastInLine && isOpen(d)).map((d) => d.name);
+      const order = (s === 'snowball' ? 'Snowball: smallest balance first' : 'Avalanche: highest APR first') + (lastN.length ? ` · last in line: ${lastN.map(esc).join(', ')}` : '');
       const onceSum = sum(f.once.map((e) => e.amount));
       result = `
       <section class="card light" style="gap:4px" id="avail">
@@ -2004,9 +2191,9 @@
         ${wf('Current bank balance', `as of ${fmtDate(f.start)}`, money0(c.bank))}
         ${wf('Revolving credit card', validDate(c.revolvingAsOf) ? `as of ${fmtDate(c.revolvingAsOf)}` : '', neg(c.revolving || 0))}
         ${wf('Bank reserve', '', neg(c.reserve))}
-        ${wfl('income', 'Recurring income · Forecast on', names(f.recInc) || 'none in this window', '+' + money0(sum(f.recInc.map((e) => e.amount))), 'color:#2F7A50')}
-        ${wfl('expenses', 'Recurring expenses · Forecast on', names(f.recExp) || 'none in this window', neg(-sum(f.recExp.map((e) => e.amount))))}
-        ${wfl('onetime', 'One-time postings · Forecast on', names(f.once) || 'none scheduled in this window', sgn0(onceSum), onceSum > 0 ? 'color:#2F7A50' : '')}
+        ${wfl('income', 'Recurring income', names(f.recInc) || 'none in this window', '+' + money0(sum(f.recInc.map((e) => e.amount))), 'color:#2F7A50')}
+        ${wfl('expenses', 'Recurring expenses', names(f.recExp) || 'none in this window', neg(-sum(f.recExp.map((e) => e.amount))))}
+        ${wfl('onetime', 'One-time postings', names(f.once) || 'none scheduled in this window', sgn0(onceSum), onceSum > 0 ? 'color:#2F7A50' : '')}
         ${wf(`Minimums due by ${fmtDate(f.end).slice(0, 5)}`, preNames || 'none due', neg(f.minsSum))}
         ${f.hold > 0.5 ? `<button type="button" class="wf-link held" data-heldback aria-label="Held back for after ${fmtDate(f.end).slice(0, 5)}: ${neg(f.hold)}. See the bills and the next 5 weeks"><span style="flex:1;text-align:left"><u>Held back for after ${fmtDate(f.end).slice(0, 5)}</u><br><span class="small">keeps the bank at or above the reserve through the low point (${fmtDate(f.lowDate).slice(0, 5)}) · tap for the bills</span></span><b style="white-space:nowrap">${neg(f.hold)}</b>${CHEV.replace('#C9D0F0', '#4A5275')}</button>` : ''}
         ${wf('Available to pay down', '', money0(f.available), '', true)}
@@ -2016,7 +2203,8 @@
         <div class="stack"><h2>Suggested paydown · ${fmtDate(f.end)}</h2><span class="small">${order}</span></div>
         ${f.alloc.length ? f.alloc.map((a, i) => `
           <div class="stack" style="gap:6px;padding:10px 12px;border-radius:12px;background:var(--panel-2)">
-            <div class="between" style="font-size:15px"><span><b>${i + 1}. ${esc(a.d.name)}</b> · ${a.d.apr}%</span><b>${money0(a.amount)}</b></div>
+            <div class="between" style="font-size:15px"><span><b>${i + 1}. ${esc(a.d.name)}</b> · ${a.promo ? '0% promo' : `${a.d.apr}%`}</span><b>${money0(a.amount)}</b></div>
+            ${a.promo ? `<span class="tag promo" style="align-self:flex-start;font-size:10px;padding:2px 6px">PROMO DEADLINE · ENDS ${fmtShort(a.promo.p.end)}</span><span class="small" style="margin-top:-2px">Keeps ${a.promo.p.label ? esc(a.promo.p.label) : 'the promo'} on pace to be cleared by ${fmtDate(addMonths(a.promo.p.end, -1)).slice(0, 5)}</span>` : ''}
             <div class="between"><span class="small ${a.payoff ? 'good' : ''}">${a.payoff ? 'Pays it off in full ✓ closes the debt' : `${money0(a.leftAfter)} left after this payment`}</span><button class="btn2" style="min-height:36px;padding:0 12px;font-size:13px" data-recpay="${a.d.id}" data-amt="${a.amount}">Record</button></div>
           </div>`).join('') + `<div class="between" style="font-size:14px;padding-top:4px"><span>Total paydown</span><b>${money0(f.available)}</b></div>
           <span class="small">Lowest projected bank balance afterward: ${money0(c.reserve + Math.max(0, f.lowPost + f.hold))} on ${fmtDate(f.lowDate)}. “Record” opens Payments with the amount filled in.</span>`
@@ -2109,19 +2297,12 @@
     const onceEv = forecastEvents(from, to).filter((e) => e.kind === 'once');
     const onceRows = onceEv.map((e) => row(e.name, e.date > todayStr() ? 'Scheduled' : 'Posted', `${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}`, md(e.date), e.amount > 0)).join('')
       + state.categories.filter((c) => c.forecast && !isRec(c) && !onceEv.some((e) => state.entries.some((x) => x.categoryId === c.id && x.date === e.date && entryLabel(x) === e.name)))
-        .map((c) => row(c.name, 'Forecast on · nothing scheduled', '—', '', false)).join('');
+        .map((c) => row(c.name, 'nothing scheduled', '—', '', false)).join('');
     const onceTot = sum(onceEv.filter((e) => e.date <= end).map((e) => e.amount));
-    const offPosts = state.entries.filter((e) => e.type !== 'payment' && e.date > from && e.date <= to && (() => { const c = e.categoryId ? catById(e.categoryId) : null; return !(c && isRec(c)) && !(c ? c.forecast : e.forecast); })());
-    const offRows = state.categories.filter((c) => !c.forecast).map((c) => {
-      const posts = offPosts.filter((e) => e.categoryId === c.id);
-      if (posts.length) return posts.map((e) => row(entryLabel(e), 'One-time', `${e.type === 'income' ? '+' : '−'}${money(e.amount)}`, md(e.date), e.type === 'income')).join('');
-      return row(c.name, isRec(c) ? scheduleText(c) : 'One-time', isRec(c) ? amt(c.amount, c.type) : '—', '', false);
-    }).join('') + offPosts.filter((e) => !e.categoryId).map((e) => row(entryLabel(e), 'One-time', `${e.type === 'income' ? '+' : '−'}${money(e.amount)}`, md(e.date), e.type === 'income')).join('');
     const S = [
       ['income', 'Recurring income', recRows('income'), ok || recTot('income') ? `+${money0(recTot('income'))} by ${md(end)}` : ''],
       ['expenses', 'Recurring expenses', recRows('expense'), `−${money0(recTot('expense'))} by ${md(end)}`],
       ['onetime', 'One-time postings', onceRows, `${sgn0(onceTot)} by ${md(end)}`],
-      ['off', 'Not included (Forecast off)', offRows, ''],
     ];
     return `
       ${backLink}
@@ -2149,13 +2330,13 @@
     const n = (v) => money0(v);
     const steps = fcOk(f) ? [
       ['Start with cash above your reserve', `Bank ${n(c.bank)} − revolving card ${n(c.revolving || 0)} − reserve ${n(c.reserve)} = <b>${n(f.base)}</b>`],
-      ['Add what’s coming in and going out', 'Only Inputs with Forecast on, each on its own date: recurring items on their schedule, one-time postings on their posting date.'],
+      ['Add what’s coming in and going out', 'All your Inputs, each on its own date: recurring items on their schedule, one-time postings on their posting date.'],
       ['Take out minimums due by the paydown date', `From each debt’s Min. pmt and due day in Settings: ${n(f.minsSum)} by ${fmtDate(f.end).slice(0, 5)}.`],
       ['Hold back for the month after', f.hold > 0.5 ? `The paydown can’t push the balance below the reserve later. The lowest point after ${fmtDate(f.end).slice(0, 5)} is ${fmtDate(f.lowDate).slice(0, 5)}, so ${n(f.hold)} is held back.` : 'The paydown can’t push the balance below the reserve later. Nothing needs holding back this time.'],
       ['What’s left is available', `<b>${n(f.available)}</b>, split by your payoff strategy (${state.strategy === 'snowball' ? 'Snowball' : 'Avalanche'}).`],
     ] : [
       ['Start with cash above your reserve', 'Bank balance − revolving card − reserve.'],
-      ['Add what’s coming in and going out', 'Only Inputs with Forecast on, each on its own date.'],
+      ['Add what’s coming in and going out', 'All your Inputs, each on its own date.'],
       ['Take out minimums due by the paydown date', 'From each debt’s Min. pmt and due day in Settings.'],
       ['Hold back for the month after', 'So the paydown can’t push the balance below the reserve later.'],
       ['What’s left is available', 'Split by your payoff strategy.'],
@@ -2801,19 +2982,20 @@
   }
 
   // Interest: estimates using balance × APR ÷ 12, the same monthly step the balances use.
-  const monthInterest = (d, at = todayStr()) => (isOpen(d, at) && d.apr > 0 ? round2(debtBalanceAt(d, at) * d.apr / 1200) : 0);
+  const monthInterest = (d, at = todayStr()) => { if (!isOpen(d, at) || !(d.apr > 0)) return 0; const r = replayDebt(d, at); return round2(Math.max(0, r.bal - promoLeft(r.bs)) * d.apr / 1200); };
   function interestBetween(debt, from, to) { // interest added at each monthly anniversary in (from, to]
     if (!(debt.apr > 0)) return 0;
+    if (debt.paidOff && debt.paidOff <= debt.asOf) return 0;
     const pays = state.entries.filter((e) => e.type === 'payment' && e.debtId === debt.id && e.date > debt.asOf && e.date <= to).sort((a, b) => a.date.localeCompare(b.date));
-    const rate = debt.apr / 1200;
+    const bs = promoBuckets(debt);
     let bal = debt.balance, i = 0, total = 0;
     for (let k = 1; k < 1200; k++) {
       const end = addMonths(debt.asOf, k);
       if (end > to) break;
       if (debt.paidOff && debt.paidOff <= end) break;
-      while (i < pays.length && pays[i].date <= end) bal -= pays[i++].amount;
+      while (i < pays.length && pays[i].date <= end) { bal -= pays[i].amount; promoPay(bs, pays[i++].amount); }
       if (bal < 0) bal = 0;
-      const it = bal * rate; bal += it;
+      const it = promoMonth(bs, bal, debt.apr, end); bal += it;
       if (end > from) total += it;
     }
     return total;
@@ -2922,7 +3104,7 @@
       return `<li class="n14-row${n.base ? ' wbal' : ''}${show ? '' : ' same'}"><span class="small" style="line-height:1.2">${show ? `${dow(x.date)}<br>${fmtDate(x.date).slice(0, 5)}` : ''}</span><span class="row" style="gap:8px;min-width:0"><span class="dot" style="background:${DOT14[x.kind]}"></span><span class="stack" style="gap:0;min-width:0"><span class="ell">${esc(x.name)}</span><span class="small" style="font-size:11px">${x.sub}</span></span></span><b class="${x.amount > 0 ? 'good' : x.kind === 'pay' ? 'warn' : ''}">${x.amount > 0 ? '+' : '−'}${money0(Math.abs(x.amount))}</b>${n.base ? `<span class="n14-bal${x.bal != null && x.bal < state.cash.reserve - 0.5 ? ' low' : ''}">${x.bal != null ? money0(x.bal) : '—'}</span>` : ''}</li>`;
     }).join('');
     const key = [['inc', 'Income'], ['bill', 'Bill'], ['min', 'Card minimum'], ['pay', 'Suggested paydown']].map(([k, l]) => `<span class="row" style="gap:5px"><span class="dot" style="background:${DOT14[k]}"></span>${l}</span>`).join('');
-    return `${homeBack}<header class="page" style="margin-top:-6px"><div class="stack"><h1>Next 14 days</h1><span class="sub">${fmtDate(n.t).slice(0, 5)} – ${fmtDate(n.to).slice(0, 5)} · Inputs with Forecast on, card minimums and the suggested paydown</span></div></header>
+    return `${homeBack}<header class="page" style="margin-top:-6px"><div class="stack"><h1>Next 14 days</h1><span class="sub">${fmtDate(n.t).slice(0, 5)} – ${fmtDate(n.to).slice(0, 5)} · your Inputs, card minimums and the suggested paydown</span></div></header>
       <section class="card" style="gap:8px">${recapCells(n)}<div class="between" style="font-size:13px"><span class="small" style="font-size:13px">Net over the 14 days</span><b>${(n.tin - n.tout - (n.pay?.amount || 0)) < 0 ? '−' : ''}${money0(Math.abs(n.tin - n.tout - (n.pay?.amount || 0)))}</b></div></section>
       <section class="card" style="gap:4px"><h2>Upcoming charges &amp; income</h2>
         ${n.base && rows ? `<div class="n14-row wbal n14-head small"><span></span><span>Starting bank balance <span style="font-size:11px">(${fmtDate(n.base.date).slice(0, 5)}, after revolving card)</span></span><span></span><b class="n14-bal">${money0(n.base.bal)}</b></div>
