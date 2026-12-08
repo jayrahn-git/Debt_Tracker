@@ -371,3 +371,4 @@ a.wn-card:hover, a.wn-card:focus-visible { box-shadow: inset 0 0 0 2px #FFD88A; 
 .wn-fig img { width: 100%; height: auto; display: block; border-radius: 14px; border: 6px solid #1E2550; box-sizing: border-box; }
 .wn-fig figcaption { color: #C9D0F0; font-size: 12px; text-align: center; margin-top: 6px; }
 @media (max-width: 360px) { .wn-kinds { grid-template-columns: 1fr; } }
+.app-ver { align-self: flex-start; margin-top: 4px; font-size: 11px; font-weight: 700; letter-spacing: .3px; color: var(--muted); background: rgba(255,255,255,.08); border-radius: 6px; padding: 2px 8px; }

@@ -3,6 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
+  const APP_VERSION = 'v19'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -1372,7 +1373,7 @@
     const sby = DEBT_SORTS[state.setDebtSort] ? state.setDebtSort : 'name';
     const list = sortDebts(sby, t);
     return `
-      <header class="page"><div class="stack"><h1>Settings</h1><span class="sub">Your debts and data</span></div></header>
+      <header class="page"><div class="stack"><h1>Settings</h1><span class="sub">Your debts and data</span><span class="app-ver">App version ${APP_VERSION}</span></div></header>
       ${subnav('settings', SET_TABS)}
       ${backupBanner()}
       ${paneOpen('settings', SET_TABS, 'debts')}
