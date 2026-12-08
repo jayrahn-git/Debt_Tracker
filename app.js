@@ -524,7 +524,7 @@
   const tabOf = (key, items) => (items.some(([id]) => id === subTab[key]) ? subTab[key] : items[0][0]);
   const subnav = (key, items) => `<nav class="subnav" aria-label="Sections" data-tabkey="${key}"><div class="subnav-in" role="tablist">${items.map(([id, label]) => `<button type="button" role="tab" data-tab="${id}" aria-selected="${tabOf(key, items) === id}">${label}</button>`).join('')}</div></nav>`;
   const paneOpen = (key, items, id) => `<div class="tabpane" role="tabpanel" data-pane="${id}"${tabOf(key, items) === id ? '' : ' hidden'}>`;
-  const SET_TABS = [['debts', 'Debts'], ['categories', 'Categories'], ['sync', 'Sync']];
+  const SET_TABS = [['debts', 'Debts'], ['categories', 'Categories'], ['sync', 'Sync'], ['whatsnew', 'What’s new']];
   const INP_TABS = [['recurring', 'Recurring'], ['onetime', 'One-time'], ['addnew', 'Add new']];
   const FC_TABS = [['cashfc', 'Forecast'], ['avail', 'Sugg. paydown'], ['upcoming', 'Upcoming activity']];
   function bindSubnav() {
@@ -1432,7 +1432,38 @@
         <button class="btn-danger block" data-erase>Erase all data</button>
         <span class="small" id="persist-note"></span>
       </section>
+      </div>
+      ${paneOpen('settings', SET_TABS, 'whatsnew')}
+      ${whatsNewCards()}
       </div>`;
+  }
+
+  /* What's new (Settings → What's new): one card per recap from whatsnew.js, each opening its full breakdown. */
+  // Newest first, whatever order whatsnew.js lists them in.
+  const NEWS = () => (Array.isArray(window.WHATS_NEW) ? [...window.WHATS_NEW] : []).sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.id).localeCompare(String(a.id)));
+  const longDate = (d) => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  function whatsNewCards() {
+    const list = NEWS();
+    if (!list.length) return '<section class="card"><p class="small" style="margin:0">No updates yet.</p></section>';
+    return list.map((r, i) => `
+      <a class="card wn-card" href="#settings/whatsnew?${encodeURIComponent(r.id)}" aria-label="What’s new, ${esc(r.versions)}, updated ${longDate(r.date)}. Open the full update">
+        <div class="between" style="gap:8px;flex-wrap:wrap"><span class="wn-when"><i></i>Updated ${longDate(r.date)}</span>${i === 0 ? '<span class="tag promo" style="font-size:10px;padding:2px 7px">LATEST</span>' : ''}</div>
+        <div class="stack" style="gap:2px"><h2 style="margin:0">What’s new · ${esc(r.versions)}</h2>${r.intro ? `<span class="small">${esc(r.intro)}</span>` : ''}</div>
+        <ol class="wn-toc">${r.highlights.map(([t, sub], k) => `<li><b>${k + 1}</b><span><span class="t">${esc(t)}</span><span class="small">${esc(sub)}</span></span></li>`).join('')}</ol>
+        <span class="row" style="gap:6px;font-size:13px;font-weight:700;color:#FFD88A">Read the full update${CHEV.replace('#C9D0F0', '#FFD88A')}</span>
+      </a>`).join('');
+  }
+  function viewWhatsNew(id) {
+    const back = '<a class="back" href="#settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>Settings</a>';
+    const r = NEWS().find((x) => x.id === decodeURIComponent(id || '')) || NEWS()[0];
+    if (!r) return back + '<section class="card"><p class="small" style="margin:0">No updates yet.</p></section>';
+    const img = (f, alt, cap) => `<figure class="wn-fig"><img src="whatsnew/${r.id}/${f}" alt="${esc(alt)}" loading="lazy"><figcaption>${esc(cap)}</figcaption></figure>`;
+    return `${back}<header class="page" style="margin-top:-6px"><div class="stack"><h1>What’s new</h1><span class="sub">Updated ${longDate(r.date)} · ${esc(r.versions)}</span></div></header>
+      <section class="card wn-card" style="cursor:default">
+        ${r.intro ? `<span class="small">${esc(r.intro)}</span>` : ''}
+        <ol class="wn-toc">${r.highlights.map(([t, sub], k) => `<li><b>${k + 1}</b><span><span class="t">${esc(t)}</span><span class="small">${esc(sub)}</span></span></li>`).join('')}</ol>
+      </section>
+      ${r.body(img)}`;
   }
   function bindSettings() {
     bindSort('data-ssort', 'setDebtSort');
@@ -3132,6 +3163,7 @@
     settings: [viewSettings, bindSettings],
     'settings/sync-help': [viewSyncHelp, () => {}],
     'settings/versions': [viewVersions, bindVersions],
+    'settings/whatsnew': [viewWhatsNew, () => {}],
   };
   let lastView = null;
   function render(keepScroll) {
@@ -3148,7 +3180,7 @@
     bindSubnav();
     app.querySelectorAll('[data-export]').forEach((b) => b.onclick = exportData);
     document.querySelectorAll('nav.bottom a').forEach((a) => a.dataset.view === base ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-    document.title = `${{ strategy: 'Forecast', 'strategy/inputs': 'Forecast inputs', 'strategy/how': 'How the forecast works', 'strategy/snapshots': 'Balance snapshots', 'home/forecast': 'Cash & paydown forecast', 'payments/history': 'All activity', 'home/progress': 'Progress vs plan', 'home/interest': 'Interest cost', 'home/next14': 'Next 14 days', 'settings/sync-help': 'Set up sync', 'settings/versions': 'Version history' }[v] || base[0].toUpperCase() + base.slice(1)} · Debt Paydown`;
+    document.title = `${{ strategy: 'Forecast', 'strategy/inputs': 'Forecast inputs', 'strategy/how': 'How the forecast works', 'strategy/snapshots': 'Balance snapshots', 'home/forecast': 'Cash & paydown forecast', 'payments/history': 'All activity', 'home/progress': 'Progress vs plan', 'home/interest': 'Interest cost', 'home/next14': 'Next 14 days', 'settings/sync-help': 'Set up sync', 'settings/versions': 'Version history', 'settings/whatsnew': 'What’s new' }[v] || base[0].toUpperCase() + base.slice(1)} · Debt Paydown`;
     if (keepScroll && v === lastView) window.scrollTo(0, y);
     else window.scrollTo(0, 0);
     lastView = v;
