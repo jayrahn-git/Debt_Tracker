@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v20'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v21'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -99,6 +99,8 @@
     } catch { return defaultState(); }
   }
   let state = load();
+  const DEMO_KEY = 'debtPaydown.demo';
+  let demo = (() => { try { return JSON.parse(localStorage.getItem(DEMO_KEY) || 'null'); } catch { return null; } })();
   migrate();
   // Older versions kept one total minimum payment; convert it to a fixed $ minimum per debt,
   // split by each debt's share of what is owed today.
@@ -516,6 +518,7 @@
   const byNewest = (a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0);
 
   function backupBanner() {
+    if (demo) return demoBanner();
     if (!state.debts.length && !state.entries.length) return '';
     const last = state.lastExport;
     const days = last ? (Date.now() - new Date(last).getTime()) / 864e5 : Infinity;
@@ -572,6 +575,7 @@
         <div class="between" style="font-size:13px;color:var(--ink-muted);flex-wrap:wrap"><span><b style="color:var(--ink)">${pct.toFixed(0)}%</b> paid off · ${money0(paid)}</span><span>Debt-free <b style="color:var(--ink)">${remaining <= 0 ? 'now' : freeKey ? monthLabel(freeKey, true) : '—'}</b></span></div>
         ${progressRow()}
       </section>
+      ${investHomeCard()}
       <section class="grid2">
         ${cashTile()}
         ${interestTile()}
@@ -1422,6 +1426,7 @@
       </div>
       ${paneOpen('settings', SET_TABS, 'sync')}
       ${syncCard()}
+      ${marketCard()}
 
       <section class="card">
         <h2>Backup</h2>
@@ -1430,6 +1435,7 @@
         <input type="file" id="imp-file" accept="application/json,.json" hidden>
       </section>
 
+      ${sampleCard()}
       <section class="card">
         <h2>Erase all data</h2>
         <span class="small">Deletes all debts, entries and settings from this device. Export a backup first if you might need it.</span>
@@ -1494,6 +1500,7 @@
     app.querySelector('#grp-new').onkeydown = (e) => { if (e.key === 'Enter') addGrp(); };
     app.querySelectorAll('[data-editgrp]').forEach((b) => b.onclick = () => openGroupSheet(b.dataset.editgrp));
     bindSyncCard();
+    bindMarketCard();
     const file = app.querySelector('#imp-file');
     app.querySelector('[data-import]').onclick = () => file.click();
     file.onchange = () => importFile(file.files[0]);
@@ -2428,7 +2435,7 @@
   const SYNC_PAGE = 25;
   let sync = (() => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || null; } catch { return null; } })();
   let syncBusy = false, syncAgain = false, syncTimer = null, syncApplying = false;
-  const syncOn = () => !!(sync && sync.repo && sync.token && sync.sha !== undefined);
+  const syncOn = () => !demo && !!(sync && sync.repo && sync.token && sync.sha !== undefined);
   function saveSync() { try { sync ? localStorage.setItem(SYNC_KEY, JSON.stringify(sync)) : localStorage.removeItem(SYNC_KEY); } catch { /* full */ } }
   // What is synced: everything except device-only fields.
   const syncData = (s = state) => { const { lastExport, ...rest } = s; return rest; };
@@ -2638,6 +2645,7 @@
   const EYE = '<button type="button" class="fld-btn" data-reveal aria-label="Show">Show</button>';
   let syncForm = null;
   function syncCard() {
+    if (demo) return `<section class="card" id="sync"><div class="between"><h2>Sync</h2><span class="tag goldbg">Paused</span></div><span class="small">Sync is paused while sample data is loaded, so your other devices keep your real data. It turns back on when you restore your data.</span><button class="btn block" data-mine>Restore my data</button></section>`;
     if (!syncOn()) {
       const f = syncForm || (syncForm = { repo: sync?.repo || '', token: '', pass: '', device: sync?.device || '' });
       return `<section class="card" id="sync">
@@ -2841,7 +2849,7 @@
       const cur = k === 0;
       const line2 = m ? [m.device, m.debt != null ? `debt ${money0(m.debt)}` : '', m.payments != null ? `${m.payments} payment${m.payments === 1 ? '' : 's'}` : '', m.v ? `<span style="white-space:nowrap">Version ${m.v}</span>` : ''].filter(Boolean).join(' · ') : 'Details are encrypted with a passphrase this device doesn’t have';
       html += `<li class="vrow"><span class="stack" style="gap:2px;min-width:0;flex:1">
-        <span class="row" style="gap:6px;flex-wrap:wrap"><b style="font-size:14px">${esc(clock(x.at))}</b>${cur ? '<span class="tag onbg">Current</span>' : ''}${m?.restoredFrom ? '<span class="tag goldbg">Restore</span>' : ''}</span>
+        <span class="row" style="gap:6px;flex-wrap:wrap"><b style="font-size:14px">${esc(clock(x.at))}</b>${cur ? '<span class="tag onbg">Current</span>' : ''}${m?.restoredFrom ? '<span class="tag goldbg">Restore</span>' : ''}${m?.beforeDemo ? '<span class="tag goldbg">Your data · before sample</span>' : ''}</span>
         <span style="font-size:13px">${esc(m?.what || 'Update')}</span>
         <span class="small" style="font-size:13px">${line2}</span></span>
         ${cur ? '' : `<button class="btn2 small-btn" data-restore="${x.sha}" data-v="${m?.v || ''}" data-at="${esc(x.at)}">Restore</button>`}</li>`;
@@ -3150,7 +3158,381 @@
   }
 
   /* ---------- router ---------- */
+  // ---- Invest (prototype) ----
+  const INV_RATES = [['cons', 'Conservative', 5], ['mod', 'Moderate', 8], ['aggr', 'Aggressive', 11]];
+  // Average cash left each month after bills and debt minimums (the monthly model's averages).
+  function invAvail() { const m = monthlyModel(); return { amt: Math.max(0, Math.round(m.income - m.expense - totalMin())), m }; }
+  const invCfg = () => { state.invest = Object.assign({ monthly: null, rate: 'mod', custom: 8, start: 0 }, state.invest || {}); if (!INV_RATES.some((r) => r[0] === state.invest.rate) && state.invest.rate !== 'custom') state.invest.rate = 'mod'; return state.invest; };
+  const invRate = (c) => (c.rate === 'custom' ? Number(c.custom) || 0 : INV_RATES.find((r) => r[0] === c.rate)[2]);
+  const invMonths = (a, b) => { const [y1, m1] = a.split('-').map(Number), [y2, m2] = b.split('-').map(Number); return (y2 - y1) * 12 + (m2 - m1); };
+  function invGrow(monthly, rate, years, start = 0, startPut = start) {
+    const r = rate / 1200; let bal = start; const pts = [[0, startPut, start]]; let put = startPut;
+    for (let m = 1; m <= years * 12; m++) { bal = bal * (1 + r) + monthly; put += monthly; if (m % 12 === 0) pts.push([m / 12, put, bal]); }
+    return { bal, put, gain: bal - put, pts };
+  }
+  function invFree() {
+    const t = todayStr(); const sf = sweepForecast();
+    if (sf?.free) return sf.free;
+    const p = project(); return p.never || p.noPlan ? null : addMonths(t, p.months);
+  }
+  function investHomeCard() {
+    const c = invCfg(); const free = invFree(); const extra = Math.round(paymentCapacity().amount || 0); const t = todayStr();
+    if (!free || extra <= 0) return '';
+    const rate = invRate(c); const yrs = Math.max(1, Math.round(15 - invMonths(t, free) / 12)); const g = invGrow(extra, rate, yrs);
+    return `<a class="card inv-home" href="#invest" id="inv-home"><div class="between"><h2>What’s waiting for you</h2>${CHEV}</div>
+      <span class="small">After debt-free in ${monthLabel(monthKey(free), true)}, investing your ${money0(extra)}/mo at ~${rate}% could grow to</span>
+      <b class="inv-gain" style="font-size:24px">${money0(g.bal)} by ${monthLabel(monthKey(addMonths(t, 180)), true)}</b></a>`;
+  }
+  /* ---- Sample data (prototype) ----
+     Replaces everything with made-up data that shows every feature, with ~10 weeks of history.
+     The real data is synced first (labelled "Before sample data") and also kept on this device;
+     sync is paused while sample data is loaded, so other devices never get it. */
+  function sampleData(t = todayStr()) {
+    const S = addDaysU(t, -70); // history starts here
+    const id = (k) => 'demo_' + k;
+    const day = (n) => addDaysU(S, n);
+    const debts = [
+      { id: id('cc'), name: 'CareCredit', balance: 2400, apr: 26.99, asOf: S, dueDay: 15, minType: '%', minValue: 3, minFloor: 35, autoPay: false,
+        promos: [{ id: 'p1', label: 'Vet visit · 6-mo', bal: 600, start: addMonths(t, -5), end: addMonths(t, 1), kind: 'deferred' },
+          { id: 'p2', label: 'Dental · 12-mo', bal: 1200, start: addMonths(t, -8), end: addMonths(t, 4), kind: 'deferred' }] },
+      { id: id('bofa'), name: 'BOFA Balance Transfer', balance: 12500, apr: 19.24, asOf: S, dueDay: 20, minType: '$', minValue: 250, autoPay: true, autoPaySince: S,
+        promos: [{ id: 'p3', label: 'Balance transfer', bal: 12500, start: addMonths(t, -10), end: addMonths(t, 2), kind: 'zero' }] },
+      { id: id('summit'), name: 'Summit Rewards Visa', balance: 4800, apr: 24.99, asOf: S, dueDay: 5, minType: '%', minValue: 2, minFloor: 40, autoPay: false },
+      { id: id('lake'), name: 'Lakeside Store Card', balance: 1150, apr: 29.99, asOf: S, dueDay: 12, minType: '$', minValue: 40, autoPay: false },
+      { id: id('north'), name: 'Northwind Personal Loan', balance: 9600, apr: 11.5, asOf: S, dueDay: 1, minType: '$', minValue: 310, autoPay: true, autoPaySince: S },
+      { id: id('harbor'), name: 'Harbor Credit Union', balance: 6200, apr: 13.9, asOf: S, dueDay: 22, minType: '$', minValue: 150, autoPay: true, autoPaySince: S, lastInLine: true },
+      { id: id('sparrow'), name: 'Sparrow Student Loan', balance: 14000, apr: 4.5, asOf: S, dueDay: 28, minType: '$', minValue: 165, autoPay: true, autoPaySince: S },
+      { id: id('maple'), name: 'Maple Gas Card', balance: 420, apr: 22, asOf: S, dueDay: 8, minType: '$', minValue: 25, autoPay: false, paidOff: day(18) },
+    ].map((d) => ({ paidOff: null, minFloor: null, updatedAt: S, promos: [], lastInLine: false, autoPaySince: S, ...d }));
+    const rep = (every, o) => ({ every, mode: 'weekday', day: null, weekday: 5, d1: null, d2: null, start: S, ...o });
+    const g = (k) => k;
+    const categories = [
+      { id: 'paycheck', name: 'Other Income', type: 'income', builtin: true, freq: 'once', amount: null, rep: null, groupId: 'g_income' },
+      { id: 'c_salary', name: 'Salary', type: 'income', freq: 'recurring', amount: 2650, rep: rep('biweekly', { weekday: 5, start: day(4) }), groupId: 'g_income' },
+      { id: 'c_side', name: 'Side gig', type: 'income', freq: 'recurring', amount: 400, rep: rep('monthly', { mode: 'dom', day: 25 }), groupId: 'g_income' },
+      { id: 'rent', name: 'Rent', type: 'expense', builtin: true, freq: 'recurring', amount: 1950, rep: rep('monthly', { mode: 'dom', day: 1 }), groupId: g('g_housing') },
+      { id: 'car', name: 'Car & Insurance', type: 'expense', builtin: true, freq: 'recurring', amount: 389, rep: rep('monthly', { mode: 'dom', day: 17 }), groupId: 'g_transport' },
+      { id: 'phone', name: 'Phone', type: 'expense', builtin: true, freq: 'recurring', amount: 85, rep: rep('monthly', { mode: 'dom', day: 10 }), groupId: 'g_util' },
+      { id: 'c_power', name: 'Electric & water', type: 'expense', freq: 'recurring', amount: 160, rep: rep('monthly', { mode: 'dom', day: 14 }), groupId: 'g_util' },
+      { id: 'c_net', name: 'Internet', type: 'expense', freq: 'recurring', amount: 70, rep: rep('monthly', { mode: 'dom', day: 19 }), groupId: 'g_util' },
+      { id: 'food', name: 'Groceries', type: 'expense', builtin: true, freq: 'recurring', amount: 140, rep: rep('weekly', { weekday: 6 }), groupId: 'g_food' },
+      { id: 'gas', name: 'Gas', type: 'expense', builtin: true, freq: 'recurring', amount: 55, rep: rep('weekly', { weekday: 1 }), groupId: 'g_transport' },
+      { id: 'c_stream', name: 'Streaming', type: 'expense', freq: 'recurring', amount: 23, rep: rep('monthly', { mode: 'dom', day: 3 }), groupId: 'g_fun' },
+      { id: 'misc', name: 'Misc (Entertainment, etc.)', type: 'expense', builtin: true, freq: 'once', amount: null, rep: null, groupId: 'g_fun' },
+    ].map((c) => ({ builtin: false, desc: '', forecast: true, ...c }));
+    let n = 0;
+    const e = (o) => ({ id: 'demo_e' + (n++), description: '', createdAt: Date.now(), forecast: true, ...o });
+    const entries = [];
+    // Manual payments (cards without auto-pay), plus two extra paydowns
+    [['summit', 5, 120], ['lake', 12, 40], ['cc', 15, 75]].forEach(([k, dd, amt]) => {
+      for (let m = 0; m < 3; m++) { const d = addMonths(S.slice(0, 8) + String(dd).padStart(2, '0'), m); if (d > S && d <= t) entries.push(e({ type: 'payment', debtId: id(k), amount: amt, date: d })); }
+    });
+    entries.push(e({ type: 'payment', debtId: id('maple'), amount: 420, date: day(18), description: 'Paid off' }));
+    entries.push(e({ type: 'payment', debtId: id('lake'), amount: 500, date: day(32), description: 'Extra paydown' }));
+    entries.push(e({ type: 'payment', debtId: id('cc'), amount: 350, date: day(46), description: 'Extra paydown · Vet promo' }));
+    // Spending already posted (shows on Home's spending split) and one-time items coming up
+    [['misc', 64, 'Concert tickets', -8], ['misc', 38, 'Birthday gift', -3], ['paycheck', 180, 'Sold old bike', -12]].forEach(([c, amt, d, off]) =>
+      entries.push(e({ type: c === 'paycheck' ? 'income' : 'expense', categoryId: c, amount: amt, date: addDaysU(t, off), description: d })));
+    entries.push(e({ type: 'income', categoryId: null, name: 'Tax refund', groupId: 'g_income', amount: 1240, date: addDaysU(t, 24), description: '' }));
+    entries.push(e({ type: 'expense', categoryId: null, name: 'Car registration', groupId: 'g_transport', amount: 310, date: addDaysU(t, 17), description: '' }));
+    const snapshots = [0, 14, 28, 42, 56, 70].map((k, i) => ({ date: day(k), bank: [2850, 3420, 2980, 3610, 3150, 3380][i], revolving: [520, 610, 480, 390, 455, 410][i] }));
+    return {
+      ...defaultState(),
+      debts, categories, entries, snapshots,
+      groups: DEFAULT_GROUPS.map(([gid, name]) => ({ id: gid, name })),
+      strategy: 'avalanche', debtSort: 'apr', setDebtSort: 'name',
+      cash: { paydownDate: addDaysU(t, 4), bank: 3380, bankAsOf: t, revolving: 410, revolvingAsOf: t, reserve: 500 },
+      invest: { monthly: 250, rate: 'mod', custom: 8, start: 0,
+        buys: [['b1', -66, 'VTI', 1000, 268.40, 'Starter'], ['b2', -60, 'VXUS', 300, 63.20, ''], ['b3', -52, 'TSLA', 500, 412.75, ''], ['b4', -36, 'VTI', 250, 271.10, 'Monthly'], ['b5', -30, 'VXUS', 150, 64.05, ''], ['b6', -21, 'AAPL', 400, 231.60, ''], ['b7', -6, 'VTI', 250, 279.85, 'Monthly'], ['b8', -2, 'TSLA', 200, 398.10, 'Dip buy']].map(([bid, off, ticker, amount, price, note]) => ({ id: bid, date: addDaysU(t, off), ticker, amount, price, note })) },
+      interestFrom: S, lastExport: new Date().toISOString(),
+    };
+  }
+  // Rebuild the sample snapshots so each lands close to what the forecast expected (small, realistic misses).
+  function sampleSnaps() {
+    const s = snapsAsc(); const dev = [0, 45, -80, 30, 120, -25];
+    for (let i = 1; i < s.length; i++) { const net = snapExpected(s[i - 1], s[i].date) + dev[i]; s[i].bank = Math.round(net + s[i].revolving); }
+    const last = s[s.length - 1]; state.snapshots = s; state.cash.bank = last.bank; state.cash.revolving = last.revolving; state.cash.bankAsOf = state.cash.revolvingAsOf = last.date;
+  }
+  async function loadSample() {
+    const hasSync = !!(sync && sync.repo && sync.token);
+    const ok = await ask({ title: 'Load sample data?', message: hasSync
+      ? 'First your data is synced and saved as a version labelled <b>“Before sample data”</b>. Then everything on this device is replaced with made-up data. Sync pauses until you tap <b>Restore my data</b>, so your other devices keep your real data.'
+      : 'Sync isn’t set up, so a backup file of your data is downloaded first (and a copy is kept on this device). Then everything is replaced with made-up data until you tap <b>Restore my data</b>.', ok: 'Sync & load sample data' });
+    if (!ok) return;
+    let v = null;
+    if (syncOn()) {
+      await syncNow(true); // brings in other devices' changes first (asks if both sides changed)
+      if (sync.status !== 'ok') { toast('Couldn’t sync, so nothing was changed'); return; }
+      try { const r = await readRemote(); if (r && r.sha !== sync.sha) { toast('Your data changed on another device. Try again.'); return; } v = await push(r, 'Before sample data · your data', { beforeDemo: true }); syncDone(); }
+      catch (err) { syncFail(err); toast('Couldn’t sync, so nothing was changed'); return; }
+    } else exportData();
+    demo = { at: new Date().toISOString(), v, backup: JSON.stringify(state) };
+    localStorage.setItem(DEMO_KEY, JSON.stringify(demo));
+    state = sampleData(); migrate(); sampleSnaps(); save();
+    toast(v ? `Your data saved as version ${v} · sample data loaded` : 'Sample data loaded');
+    location.hash = '#home'; render();
+  }
+  async function restoreMine() {
+    if (!demo) return;
+    const ok = await ask({ title: 'Restore your data?', message: `This removes the sample data and puts back your data from ${esc(whenText(demo.at))}${demo.v ? ` (synced as version ${demo.v})` : ''}. Sync turns back on.`, ok: 'Restore my data' });
+    if (!ok) return;
+    state = JSON.parse(demo.backup); demo = null; localStorage.removeItem(DEMO_KEY); migrate(); save();
+    toast('Your data is back · sync is on'); render(); syncNow(false);
+  }
+  const demoBanner = () => (demo ? `<div class="banner demo" role="note"><span><b>Sample data</b> · nothing here is real. Sync is paused.</span><button class="btn" data-mine>Restore my data</button></div>` : '');
+  function sampleCard() {
+    return demo ? `<section class="card" id="sample-card"><div class="between"><h2>Sample data</h2><span class="tag goldbg">ON</span></div>
+        <span class="small">Made-up data loaded ${esc(whenText(demo.at))}. Sync is paused so your other devices keep your real data.</span>
+        <button class="btn block" data-mine>Restore my data</button></section>`
+      : `<section class="card" id="sample-card"><h2>Try sample data</h2>
+        <span class="small">See every feature with made-up debts, bills and 2+ months of history. Your data is synced first (or downloaded if sync is off) and comes back with one tap.</span>
+        <button class="btn2 block" data-sample>Load sample data</button></section>`;
+  }
+  document.addEventListener('click', (ev) => { if (ev.target.closest('[data-mine]')) restoreMine(); else if (ev.target.closest('[data-sample]')) loadSample(); });
+  // Market data key: kept in its own localStorage entry, so it is never synced or exported.
+  const MD_KEY = 'debtPaydown.mdkey', MD_PROV = 'debtPaydown.mdprov';
+  async function testMarketKey(prov, key) {
+    const url = prov === 'alphavantage'
+      ? `https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=IBM&apikey=${encodeURIComponent(key)}`
+      : `https://api.twelvedata.com/quote?symbol=AAPL&apikey=${encodeURIComponent(key)}`;
+    const r = await fetch(url, { cache: 'no-store' }); const j = await r.json();
+    if (prov === 'alphavantage') return j['Global Quote'] && Object.keys(j['Global Quote']).length ? '' : (j['Error Message'] || j.Information || j.Note || 'The key was not accepted');
+    return j.status === 'error' || j.code ? (j.message || 'The key was not accepted') : '';
+  }
+  function bindMarketCard() {
+    const q = (s) => app.querySelector(s); if (!q('#mkt-card')) return;
+    const vals = () => ({ prov: q('#mk-prov').value, key: q('#mk-key').value.trim() });
+    q('[data-mksave]').onclick = () => {
+      const { prov, key } = vals();
+      if (key) { localStorage.setItem(MD_KEY, key); localStorage.setItem(MD_PROV, prov); toast('Market data key saved on this device'); }
+      else { localStorage.removeItem(MD_KEY); toast('Market data key removed'); }
+      render(true);
+    };
+    q('[data-mktest]').onclick = async () => {
+      const { prov, key } = vals(); if (!key) return toast('Paste your API key first');
+      const b = q('[data-mktest]'); b.disabled = true; b.textContent = 'Testing…';
+      try { const err = await testMarketKey(prov, key); toast(err ? `Key didn’t work: ${err}` : 'Key works ✓ Tap Save key to keep it'); }
+      catch { toast('Couldn’t reach the market data service. Check your connection.'); }
+      finally { b.disabled = false; b.textContent = 'Test key'; }
+    };
+  }
+  function marketCard() {
+    const k = localStorage.getItem(MD_KEY) || '';
+    return `<section class="card" id="mkt-card">
+      <div class="between"><h2>Market data API key</h2><span class="tag${k ? ' onbg' : ''}">${k ? 'Saved' : 'Not set'}</span></div>
+      <span class="small">Lets Invest look up tickers and fetch daily closing prices when you tap <b>Sync market data</b>. Only ticker symbols are sent, never your amounts or debts.</span>
+      <div class="tipbox" style="margin:0"><b>Recommended: Twelve Data.</b> The free plan includes ticker search and daily price history and works right from this app. Sign up at twelvedata.com, then copy your API key from the dashboard.</div>
+      <div class="stack" style="gap:6px"><label class="f" for="mk-prov">Provider</label><div class="fld"><select id="mk-prov">${[['twelvedata', 'Twelve Data (recommended)'], ['alphavantage', 'Alpha Vantage']].map(([v, l]) => `<option value="${v}"${(localStorage.getItem(MD_PROV) || 'twelvedata') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div></div>
+      <div class="stack" style="gap:6px"><label class="f" for="mk-key">API key</label><div class="fld"><input id="mk-key" type="password" placeholder="Paste your API key" value="${esc(k)}">${EYE}</div><span class="small">Stored only on this device. Not synced or included in exports.</span></div>
+      <div class="seg"><button class="btn2" data-mktest>Test key</button><button class="btn" data-mksave>Save key</button></div>
+    </section>`;
+  }
+  const INV_CUTOFF = 7; // When to consider investing: debts above this APR are paid off first
+  const INV_TABS = [['mine', 'Your investments'], ['plan', 'Build a plan']];
+  function invSeg(c) {
+    return `<div class="segbox inv-seg" role="group" aria-label="Yearly growth estimate">${INV_RATES.map(([k, l, r]) => `<button type="button" aria-pressed="${c.rate === k}" data-irate="${k}">${l}<br><span style="font-weight:400;font-size:11px">~${r}%/yr</span></button>`).join('')}<button type="button" aria-pressed="${c.rate === 'custom'}" data-irate="custom">Custom<br><span style="font-weight:400;font-size:11px">${c.custom}%/yr</span></button></div>`;
+  }
+  // Stacked "put in" vs growth chart for an invGrow() result over `yrs` years.
+  function invChart(g, yrs, note) {
+    const W = 330, Hh = 150, X = (y) => 10 + (y / yrs) * (W - 10), max = g.bal || 1, Y = (v) => 10 + Hh - (v / max) * Hh;
+    const area = (i) => `M${X(0)},${Y(0)} ` + g.pts.map((p) => `L${X(p[0])},${Y(p[i])}`).join(' ') + ` L${X(yrs)},${Y(0)} Z`;
+    const cross = g.pts.find(([y, p, b]) => y > 0 && b - p >= p);
+    return `<svg viewBox="0 0 340 185" width="100%" role="img" aria-label="${esc(note)}">
+          <g stroke="rgba(255,255,255,.12)"><line x1="10" y1="10" x2="330" y2="10"/><line x1="10" y1="85" x2="330" y2="85"/><line x1="10" y1="160" x2="330" y2="160"/></g>
+          <path d="${area(2)}" fill="#4CC38A" opacity=".85"/><path d="${area(1)}" fill="#7C8CF8"/>
+          ${cross ? `<line x1="${X(cross[0])}" y1="10" x2="${X(cross[0])}" y2="160" stroke="#fff" stroke-dasharray="3 3"/><text x="${X(cross[0]) - 5}" y="74" fill="#fff" font-size="10.5" font-weight="700" text-anchor="end">Year ${cross[0]}: growth passes</text><text x="${X(cross[0]) - 5}" y="87" fill="#fff" font-size="10.5" font-weight="700" text-anchor="end">what you put in</text>` : ''}
+          <text x="326" y="${Y(g.bal) + 16}" fill="#fff" font-size="11" font-weight="700" text-anchor="end">${money0(g.bal)}</text>
+          <g fill="#C9D0F0" font-size="10">${[0, 5, 10, 15].map((y) => `<text x="${X(y)}" y="176" text-anchor="${y ? (y === 15 ? 'end' : 'middle') : 'start'}">${y ? 'Yr ' + y : 'Now'}</text>`).join('')}</g>
+        </svg>
+        <div class="row small" style="gap:14px"><span class="row" style="gap:6px"><span style="width:12px;height:12px;border-radius:3px;background:#7C8CF8"></span>Money you put in</span><span class="row" style="gap:6px"><span style="width:12px;height:12px;border-radius:3px;background:#4CC38A"></span>Growth</span></div>`;
+  }
+  function invHoldings(rate) {
+    const c = invCfg(); const t = todayStr(); const buys = (c.buys || []).slice().sort((x, y) => y.date.localeCompare(x.date));
+    const val = (b, r = rate) => b.amount * Math.pow(1 + r / 100, Math.max(0, (new Date(t) - new Date(b.date)) / 864e5) / 365);
+    return { buys, val, put: sum(buys.map((b) => b.amount)), now: sum(buys.map((b) => val(b))) };
+  }
+  const invRow = (b, val) => `<tr><td>${fmtShort(b.date)}</td><td><b>${esc(b.ticker || '—')}</b></td><td>${money(b.amount)}</td><td>${b.price ? money(b.price) : '—'}</td><td>${b.price > 0 ? (b.amount / b.price).toFixed(3) : '—'}</td></tr><tr class="sub"><td colspan="5"><span class="small">${b.note ? esc(b.note) + ' · ' : ''}benchmark today ${money(val(b))} <span class="inv-gain">(+${money(val(b) - b.amount)})</span></span></td></tr>`;
+  const invLogHead = '<table class="inv-log"><thead><tr><th>Date</th><th>Ticker</th><th>Amount</th><th>Price / sh</th><th>Shares</th></tr></thead><tbody>';
+  function invTracker(rate) {
+    const t = todayStr(); const h = invHoldings(rate); const gain = h.now - h.put;
+    const key = !!localStorage.getItem(MD_KEY);
+    return `<section class="card" id="inv-track">
+      <div class="head"><h2>Your investments</h2><span class="small">benchmark ~${rate}%/yr</span></div>
+      ${h.buys.length ? `<div class="inv-sum"><div><span class="small">Put in</span><b>${money0(h.put)}</b></div><div><span class="small">Benchmark value</span><b>${money0(h.now)}</b></div><div><span class="small">Assumed gain</span><b class="${gain >= 0 ? 'inv-gain' : 'bad'}">${gain >= 0 ? '+' : '−'}${money(Math.abs(gain))}</b></div></div>` : ''}
+      <div class="inv-add">
+        <div class="grid2" style="gap:8px"><div class="fld"><input id="inv-bd" type="date" value="${t}" aria-label="Date"></div><div class="fld"><input id="inv-bt" placeholder="Ticker (e.g. TSLA)" aria-label="Ticker" autocapitalize="characters"></div></div>
+        <div class="grid2" style="gap:8px"><div class="fld"><span class="pre" aria-hidden="true">$</span><input id="inv-ba" inputmode="decimal" placeholder="Amount" aria-label="Amount"></div><div class="fld"><span class="pre" aria-hidden="true">$</span><input id="inv-bp" inputmode="decimal" placeholder="Price / share" aria-label="Price per share"></div></div>
+        <button class="btn2 block" data-ibuy>+ Log a purchase</button>
+      </div>
+      <button class="btn block" data-imkt disabled>Sync market data · coming soon</button>
+      <span class="small" style="margin-top:-4px">${key ? 'Your market data key is saved. Fetching real prices for your tickers arrives in a coming update.' : 'Add a market data API key in <a href="#settings">Settings → Sync</a>. Fetching real prices arrives in a coming update.'}</span>
+      ${h.buys.length ? `<div class="stack" id="inv-recent" style="gap:4px"><div class="between"><h3 style="margin:6px 0 0;font-size:15px">Recent transactions</h3><span class="small">latest ${Math.min(5, h.buys.length)} of ${h.buys.length}</span></div>
+      ${invLogHead}${h.buys.slice(0, 5).map((b) => invRow(b, h.val)).join('')}</tbody></table>
+      ${h.buys.length > 5 ? `<button class="btn2 block" data-iall>See all ${h.buys.length} transactions</button>` : ''}</div>` : '<span class="small">Log each purchase: date, ticker, amount and the price per share you paid.</span>'}
+    </section>`;
+  }
+  function openAllTx() {
+    const rate = invRate(invCfg()); const h = invHoldings(rate);
+    const close = openLayer(`
+      <div class="overlay sheet-wrap" data-bg>
+        <div class="sheet dark" role="dialog" aria-modal="true" aria-labelledby="tx-t">
+          <div class="grab" aria-hidden="true"></div>
+          <div class="between"><h2 id="tx-t" style="margin:0;font-size:20px;font-weight:900">All transactions</h2><span class="small">${h.buys.length} · ${money0(h.put)} put in</span></div>
+          ${invLogHead}${h.buys.map((b) => invRow(b, h.val)).join('')}</tbody></table>
+          <span class="small">Benchmark = what each purchase would be worth at ~${rate}% a year since its date.</span>
+          <button class="btn block" data-txclose>Done</button>
+        </div>
+      </div>`);
+    layer.querySelector('[data-bg]').onclick = (ev) => { if (ev.target.hasAttribute('data-bg')) close(); };
+    layer.querySelector('[data-txclose]').onclick = close;
+  }
+  function invMine(c, rate, monthly) {
+    const h = invHoldings(rate);
+    const g = invGrow(monthly, rate, 15, h.now, h.put);
+    const rows = INV_RATES.map(([k, l, r]) => { const hv = invHoldings(r); return `<tr data-irate="${k}"${k === c.rate ? ' class="on"' : ''}><td>${l}<br><span class="small">~${r}%</span></td>${[5, 10, 15].map((y) => `<td>${money0(invGrow(monthly, r, y, hv.now, hv.put).bal)}</td>`).join('')}</tr>`; }).join('');
+    return `${invTracker(rate)}
+      <section class="card" id="inv-exp">
+        <div class="head"><h2>Your expected growth</h2><span class="small">next 15 years · ~${rate}%/yr</span></div>
+        ${invSeg(c)}
+        <span class="small">Your ${money0(h.now)} today${monthly ? ` plus ${money0(monthly)}/month from your plan` : ''}.</span>
+        ${invChart(g, 15, 'Expected growth of your investments')}
+      </section>
+      <section class="card" id="inv-yrates">
+        <div class="head"><h2>Your growth rates</h2><span class="small">tap a row to use it</span></div>
+        <table class="inv-tbl"><tr><th></th><th>5 yrs</th><th>10 yrs</th><th>15 yrs</th></tr>${rows}
+        <tr class="muted"><td>Actual<br><span class="small">market</span></td><td colspan="3" style="text-align:right"><span class="small">Sync market data to compare your real return</span></td></tr></table>
+        <span class="small">Starts from your ${money0(h.now)} benchmark value and adds ${money0(monthly)}/month.</span>
+      </section>`;
+  }
+  /* When could holding low-rate debt and investing make sense? Pay down every debt that charges more than a
+     conservative return (minimums only on the rest), then compare "hold & invest" with "pay it off first". */
+  function invWhen() {
+    const t = todayStr(), R = INV_CUTOFF, cap = paymentCapacity().amount;
+    const ds = state.debts.filter((d) => isOpen(d, t)).map((d) => ({ d, bal: debtBalanceAt(d, t), apr: d.apr }));
+    if (!ds.length || !(cap > 0)) return null;
+    const low = ds.filter((x) => x.apr <= R);
+    if (!low.length) return { none: true, R, free: invFree() };
+    const pay = (list, budget, extra) => {
+      list.forEach((x) => { if (x.bal > 0) x.bal += x.bal * x.apr / 1200; });
+      let left = budget;
+      list.forEach((x) => { if (x.bal > 0) { const p = Math.min(x.bal, ruleMin(x.d, x.bal)); x.bal -= p; left -= p; } });
+      extra(list).forEach((x) => { if (left > 0 && x.bal > 0) { const p = Math.min(x.bal, left); x.bal -= p; left -= p; } });
+      return left;
+    };
+    let m = 0;
+    while (ds.some((x) => x.apr > R && x.bal > 0.5) && m < 600) { pay(ds, cap, (l) => l.filter((x) => x.apr > R).sort((a, b) => b.apr - a.apr)); m++; }
+    const H = 120, r = R / 1200;
+    const sim = (hold) => {
+      const L = low.map((x) => ({ ...x })); let inv = 0, interest = 0, startInv = null, clear = null;
+      for (let k = 1; k <= H; k++) {
+        inv *= 1 + r;
+        interest += sum(L.map((x) => (x.bal > 0 ? x.bal * x.apr / 1200 : 0)));
+        const left = pay(L, cap, (l) => (hold ? [] : [...l].sort((a, b) => b.apr - a.apr)));
+        if (left > 0.5 && startInv == null) startInv = k;
+        if (clear == null && L.every((x) => x.bal <= 0.5)) clear = k;
+        inv += left;
+      }
+      const debt = sum(L.map((x) => Math.max(0, x.bal)));
+      return { inv, debt, interest, nw: inv - debt, startInv, clear };
+    };
+    const when = addMonths(t, m);
+    return { when, m, low, lowBal: sum(low.map((x) => x.bal)), cap, R, hold: sim(true), first: sim(false), end: addMonths(when, H) };
+  }
+  function invWhenCard() {
+    const w = invWhen(); if (!w) return '';
+    const ml = (d) => monthLabel(monthKey(d), true);
+    if (w.none) return `<section class="card" id="inv-when"><h2>When to consider investing</h2>
+      <p style="margin:0;font-size:15px;line-height:1.45"><b>Not yet.</b> Every debt you have charges more than ~${w.R}% a year, which is more than the ~${w.R}% a year investing is assumed to earn. Paying them down is your best “return” for now.</p>
+      <span class="small">Revisit when you’re debt-free${w.free ? ` (${ml(w.free)})` : ''}, or if you take on a debt under ~${w.R}%.</span></section>`;
+    const h = w.hold, f = w.first, diff = h.nw - f.nw, ahead = diff >= 0;
+    const names = w.low.map((x) => `${esc(x.d.name)} · ${x.apr}%`).join(', ');
+    const sooner = f.startInv && h.startInv ? f.startInv - h.startInv : 0;
+    const col = (title, s, win) => `<div class="${win ? 'win' : ''}"><span class="small"><b>${title}</b></span><span class="small">Invested</span><b>${money0(s.inv)}</b><span class="small">Debt left</span><b>${money0(s.debt)}</b><span class="small">Net</span><b class="${win ? 'inv-gain' : ''}">${money0(s.nw)}</b></div>`;
+    return `<section class="card" id="inv-when">
+      <div class="head"><h2>When to consider investing</h2><span class="small">cutoff ~${w.R}%/yr</span></div>
+      <span class="lbl" style="margin-top:2px">Consider investing from</span>
+      <span class="big" style="font-size:30px">${ml(w.when)}</span>
+      <span class="small">That’s when every debt charging more than ~${w.R}% is paid off. What’s left: <b>${names}</b> · about ${money0(w.lowBal)} today. From then you could keep paying the minimum on it and invest the rest.</span>
+      <div class="inv-vs3">${col('Hold & invest', h, ahead)}${col('Pay it off first', f, !ahead)}</div>
+      <span class="small" style="text-align:center">10-year comparison, ${ml(w.when)} – ${ml(w.end)}</span>
+      <div class="inv-pc"><div><b class="inv-gain">Pros</b><ul>
+        ${sooner > 0 ? `<li>Start investing ${sooner} month${sooner === 1 ? '' : 's'} sooner</li>` : ''}
+        ${ahead ? `<li>About ${money0(diff)} ahead after 10 years</li>` : ''}
+        <li>More cash on hand instead of locked into the payoff</li></ul></div>
+        <div><b style="color:#FF8A8A">Cons</b><ul>
+        <li>≈${money0(h.interest - f.interest)} more interest on the held debt</li>
+        ${!ahead ? `<li>About ${money0(-diff)} behind after 10 years</li>` : ''}
+        <li>${h.clear ? `In debt until ${ml(addMonths(w.when, h.clear))}` : 'Still in debt after 10 years'}</li>
+        <li>Growth isn’t guaranteed; the debt’s interest is</li></ul></div></div>
+      <span class="small">Assumes investments grow ~${w.R}% a year and that your income, bills and rates stay the same.</span>
+    </section>`;
+  }
+  function viewInvest() {
+    const c = invCfg(); const av = invAvail(); const extra = av.amt;
+    const monthly = c.monthly == null ? 200 : Number(c.monthly);
+    const rate = invRate(c);
+    const H = [5, 10, 15].map((y) => [y, invGrow(monthly, rate, y, c.start)]);
+    const g15 = H[2][1];
+    const free = invFree(); const t = todayStr();
+    const yrsLeft = free ? Math.max(1, Math.round(15 - invMonths(t, free) / 12)) : 0;
+    const freed = Math.round(paymentCapacity().amount || 0); const after = free && freed > 0 ? invGrow(freed, rate, yrsLeft) : null;
+    const top = sortByApr(state.debts.filter((d) => isOpen(d, t) && !(d.promos || []).length))[0];
+    const amt = 500; const inv10 = invGrow(0, rate, 10, amt).bal; const saved1 = top ? amt * top.apr / 100 : 0;
+    return `
+      <header class="page"><div class="stack"><h1>Invest</h1><span class="sub">Track what you invest and plan what it could become</span></div></header>
+      ${backupBanner()}
+      ${subnav('invest', INV_TABS)}
+      ${paneOpen('invest', INV_TABS, 'mine')}
+      ${invMine(c, rate, monthly)}
+      </div>
+      ${paneOpen('invest', INV_TABS, 'plan')}
+      <section class="card" id="inv-in">
+        <h2>Your plan</h2>
+        <label class="stack" style="gap:6px"><span class="lbl">Invest each month</span>
+          <div class="fld"><span class="pre" aria-hidden="true">$</span><input id="inv-m" inputmode="decimal" value="${monthly}"></div></label>
+        <button type="button" class="inv-avail" data-iextra><span class="stack" style="gap:2px;text-align:left"><b>Average available for investing · ${money0(extra)}/mo</b><span class="small">Income ${money0(av.m.income)} − bills ${money0(av.m.expense)} − debt minimums ${money0(totalMin())} · ${av.m.basis === 'avg' ? 'monthly average' : 'this month so far'}</span></span><span class="inv-use">Use</span></button>
+        <label class="stack" style="gap:6px"><span class="lbl">Already invested (optional)</span><div class="fld"><span class="pre" aria-hidden="true">$</span><input id="inv-s" inputmode="decimal" value="${c.start || ''}" placeholder="0"></div></label>
+      </section>
+      <section class="card light" id="inv-snow">
+        ${invSeg(c)}
+        <span class="lbl" style="margin-top:4px">${money0(monthly)}/month at ~${rate}% a year</span>
+        <div class="inv-yrs">${H.map(([y, g]) => `
+          <div class="inv-yr"><span class="small">${y} years</span><b class="inv-tot">${money0(g.bal)}</b>
+            <div class="inv-bar" aria-hidden="true"><i style="width:${(g.put / g.bal * 100).toFixed(1)}%"></i></div>
+            <span class="small">Put in <b>${money0(g.put)}</b></span><span class="small inv-gain">Growth <b>+${money0(g.gain)}</b></span></div>`).join('')}</div>
+        <p class="small" style="margin:4px 0 0">Conservative ~5%, Moderate ~8%, Aggressive ~11% a year are planning estimates, not promises. Real markets go up and down from year to year.</p>
+      </section>
+      <section class="card" id="inv-chart">
+        <div class="head"><h2>The snowball</h2><span class="small">next 15 years · ~${rate}%/yr</span></div>
+        ${invSeg(c)}
+        ${invChart(g15, 15, 'Growth over 15 years')}
+      </section>
+      <section class="card" id="inv-cmp">
+        <div class="head"><h2>Compare growth rates</h2><span class="small">tap a row to use it</span></div>
+        <table class="inv-tbl"><tr><th></th><th>5 yrs</th><th>10 yrs</th><th>15 yrs</th></tr>
+        ${INV_RATES.map(([k, l, r]) => `<tr data-irate="${k}"${k === c.rate ? ' class="on"' : ''}><td>${l}<br><span class="small">~${r}%</span></td>${[5, 10, 15].map((y) => `<td>${money0(invGrow(monthly, r, y, c.start).bal)}</td>`).join('')}</tr>`).join('')}</table>
+      </section>
+      ${invWhenCard()}
+      ${after ? `<section class="card" id="inv-after"><h2>After you’re debt-free</h2>
+        <p style="margin:0;font-size:15px;line-height:1.45">You’re forecast to be debt-free in <b>${monthLabel(monthKey(free), true)}</b>. Investing the <b>${money0(freed)}/month</b> that frees up could grow to <b class="inv-gain">${money0(after.bal)}</b> by ${monthLabel(monthKey(addMonths(t, 180)), true)}.</p>
+        <span class="small">${money0(after.put)} put in · +${money0(after.gain)} growth · ~${rate}% a year</span></section>` : ''}
+      ${top ? `<section class="card" id="inv-choice"><h2>This month: pay down or invest?</h2>
+        <div class="inv-vs"><div><span class="small">${money0(amt)} to ${esc(top.name)}</span><b>${top.apr}%</b><span class="small">guaranteed · saves ≈${money0(saved1)} interest a year</span></div>
+        <div><span class="small">${money0(amt)} invested</span><b>~${rate}%</b><span class="small">average, not guaranteed · ≈${money0(inv10)} in 10 yrs</span></div></div>
+        <p class="small" style="margin:0">${top.apr > rate ? `<b class="inv-gain">Paying down wins.</b> ${top.apr}% guaranteed beats a ~${rate}% average. Keep extra cash on debt until the high-APR cards are gone.` : `<b>Close call.</b> ${esc(top.name)}’s ${top.apr}% is below the ~${rate}% average, but paying it down is risk-free.`} 0% promos with a catch-up deadline always come first.</p></section>` : ''}
+      </div>`;
+  }
+  function bindInvest() {
+    const c = invCfg(); const q = (s) => app.querySelector(s);
+    app.querySelectorAll('[data-irate]').forEach((b) => { b.onclick = () => { c.rate = b.dataset.irate; save(); render(true); }; });
+    q('[data-iextra]').onclick = () => { c.monthly = invAvail().amt; save(); render(true); };
+    q('#inv-m').onchange = (e) => { const v = parseMoney(e.target.value); if (!Number.isNaN(v)) { c.monthly = v; save(); render(true); } };
+    q('#inv-s').onchange = (e) => { const v = e.target.value.trim() === '' ? 0 : parseMoney(e.target.value); if (!Number.isNaN(v)) { c.start = v; save(); render(true); } };
+    q('[data-iall]')?.addEventListener('click', openAllTx);
+    q('[data-ibuy]').onclick = () => { const amt = parseMoney(q('#inv-ba').value), pr = parseMoney(q('#inv-bp').value), dt = q('#inv-bd').value, tk = q('#inv-bt').value.trim().toUpperCase(); if (Number.isNaN(amt) || !(amt > 0) || !validDate(dt)) return toast('Enter a date and an amount'); (c.buys = c.buys || []).push({ id: uid(), date: dt, ticker: tk, amount: amt, price: Number.isNaN(pr) ? null : pr, note: '' }); save(); render(true); };
+  }
   const VIEWS = {
+    invest: [viewInvest, bindInvest],
     home: [viewHome, bindHome],
     inputs: [viewInputs, bindInputs],
     payments: [viewPayments, bindPayments],

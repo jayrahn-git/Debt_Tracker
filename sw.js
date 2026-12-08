@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION whenever app files change.
-const VERSION = 'v20';
+const VERSION = 'v21';
 const FILES = ['./', './index.html', './styles.css', './app.js', './whatsnew.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png',
   './fonts/lato-latin-400-normal.woff2', './fonts/lato-latin-700-normal.woff2', './fonts/lato-latin-900-normal.woff2'];
