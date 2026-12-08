@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v21'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v22'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -3243,7 +3243,8 @@
       strategy: 'avalanche', debtSort: 'apr', setDebtSort: 'name',
       cash: { paydownDate: addDaysU(t, 4), bank: 3380, bankAsOf: t, revolving: 410, revolvingAsOf: t, reserve: 500 },
       invest: { monthly: 250, rate: 'mod', custom: 8, start: 0,
-        buys: [['b1', -66, 'VTI', 1000, 268.40, 'Starter'], ['b2', -60, 'VXUS', 300, 63.20, ''], ['b3', -52, 'TSLA', 500, 412.75, ''], ['b4', -36, 'VTI', 250, 271.10, 'Monthly'], ['b5', -30, 'VXUS', 150, 64.05, ''], ['b6', -21, 'AAPL', 400, 231.60, ''], ['b7', -6, 'VTI', 250, 279.85, 'Monthly'], ['b8', -2, 'TSLA', 200, 398.10, 'Dip buy']].map(([bid, off, ticker, amount, price, note]) => ({ id: bid, date: addDaysU(t, off), ticker, amount, price, note })) },
+        buys: [['b1', -66, 'VTI', 1000, 268.40, 'Starter'], ['b2', -60, 'VXUS', 300, 63.20, ''], ['b3', -52, 'TSLA', 500, 412.75, ''], ['b4', -36, 'VTI', 250, 271.10, 'Monthly'], ['b5', -30, 'VXUS', 150, 64.05, ''], ['b6', -21, 'AAPL', 400, 231.60, ''], ['b7', -6, 'VTI', 250, 279.85, 'Monthly'], ['b8', -2, 'TSLA', 200, 398.10, 'Dip buy']].map(([bid, off, ticker, amount, price, note]) => ({ id: bid, type: 'buy', date: addDaysU(t, off), ticker, amount, price, note }))
+          .concat([{ id: 's1', type: 'sell', date: addDaysU(t, -12), ticker: 'TSLA', shares: 0.5, price: 438.20, amount: 219.10, note: 'Took some profit' }]) },
       interestFrom: S, lastExport: new Date().toISOString(),
     };
   }
@@ -3308,6 +3309,13 @@
       else { localStorage.removeItem(MD_KEY); toast('Market data key removed'); }
       render(true);
     };
+    q('[data-tkdl]').onclick = async () => {
+      const prov = localStorage.getItem(MD_PROV) || 'twelvedata', key = localStorage.getItem(MD_KEY);
+      if (!key) return toast('Save your API key first');
+      const b = q('[data-tkdl]'); b.disabled = true; b.textContent = 'Downloading…';
+      try { const n = await downloadTickers(prov, key); toast(`Ticker list saved · ${n.toLocaleString()} tickers`); render(true); }
+      catch (err) { toast(`Couldn’t download the ticker list: ${err.message || 'check your connection'}`); b.disabled = false; b.textContent = 'Download'; }
+    };
     q('[data-mktest]').onclick = async () => {
       const { prov, key } = vals(); if (!key) return toast('Paste your API key first');
       const b = q('[data-mktest]'); b.disabled = true; b.textContent = 'Testing…';
@@ -3325,12 +3333,14 @@
       <div class="stack" style="gap:6px"><label class="f" for="mk-prov">Provider</label><div class="fld"><select id="mk-prov">${[['twelvedata', 'Twelve Data (recommended)'], ['alphavantage', 'Alpha Vantage']].map(([v, l]) => `<option value="${v}"${(localStorage.getItem(MD_PROV) || 'twelvedata') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div></div>
       <div class="stack" style="gap:6px"><label class="f" for="mk-key">API key</label><div class="fld"><input id="mk-key" type="password" placeholder="Paste your API key" value="${esc(k)}">${EYE}</div><span class="small">Stored only on this device. Not synced or included in exports.</span></div>
       <div class="seg"><button class="btn2" data-mktest>Test key</button><button class="btn" data-mksave>Save key</button></div>
+      ${(() => { const d = tkDict(); return `<div class="between tk-status"><span class="stack" style="gap:2px"><b style="font-size:14px">Ticker list</b><span class="small">${d ? `${d.list.length.toLocaleString()} tickers · updated ${fmtDate(ymd(new Date(d.at)))} · on this device only` : 'Not downloaded yet. Lets Buy and Sell search tickers and company names.'}</span></span><button class="btn2" data-tkdl ${k ? '' : 'disabled'} style="min-height:36px;padding:0 12px;font-size:13px;flex:none">${d ? 'Update' : 'Download'}</button></div>`; })()}
     </section>`;
   }
   const INV_CUTOFF = 7; // When to consider investing: debts above this APR are paid off first
   const INV_TABS = [['mine', 'Your investments'], ['plan', 'Build a plan']];
   function invSeg(c) {
-    return `<div class="segbox inv-seg" role="group" aria-label="Yearly growth estimate">${INV_RATES.map(([k, l, r]) => `<button type="button" aria-pressed="${c.rate === k}" data-irate="${k}">${l}<br><span style="font-weight:400;font-size:11px">~${r}%/yr</span></button>`).join('')}<button type="button" aria-pressed="${c.rate === 'custom'}" data-irate="custom">Custom<br><span style="font-weight:400;font-size:11px">${c.custom}%/yr</span></button></div>`;
+    return `<div class="segbox inv-seg" role="group" aria-label="Yearly growth estimate">${INV_RATES.map(([k, l, r]) => `<button type="button" aria-pressed="${c.rate === k}" data-irate="${k}">${l}<br><span style="font-weight:400;font-size:11px">~${r}%/yr</span></button>`).join('')}<button type="button" aria-pressed="${c.rate === 'custom'}" data-irate="custom">Custom<br><span style="font-weight:400;font-size:11px">${c.custom}%/yr</span></button></div>${c.rate === 'custom' ? `
+      <div class="inv-custom"><label class="small" style="font-weight:700">Custom yearly growth</label><div class="fld"><input data-icustom inputmode="decimal" value="${c.custom}" aria-label="Custom yearly growth percent"><span class="post" aria-hidden="true">%</span></div><span class="small">−20% to 30%</span></div>` : ''}`;
   }
   // Stacked "put in" vs growth chart for an invGrow() result over `yrs` years.
   function invChart(g, yrs, note) {
@@ -3346,29 +3356,63 @@
         </svg>
         <div class="row small" style="gap:14px"><span class="row" style="gap:6px"><span style="width:12px;height:12px;border-radius:3px;background:#7C8CF8"></span>Money you put in</span><span class="row" style="gap:6px"><span style="width:12px;height:12px;border-radius:3px;background:#4CC38A"></span>Growth</span></div>`;
   }
-  function invHoldings(rate) {
-    const c = invCfg(); const t = todayStr(); const buys = (c.buys || []).slice().sort((x, y) => y.date.localeCompare(x.date));
-    const val = (b, r = rate) => b.amount * Math.pow(1 + r / 100, Math.max(0, (new Date(t) - new Date(b.date)) / 864e5) / 365);
-    return { buys, val, put: sum(buys.map((b) => b.amount)), now: sum(buys.map((b) => val(b))) };
+  /* Investment register: buys and sells. A buy stores amount + price (shares = amount / price);
+     a sell stores shares + price (amount = shares × price). Realized gains use average cost. */
+  const TK_KEY = 'debtPaydown.tickers'; // ticker dictionary, on this device only: { at, prov, list: [[symbol, name], …] }
+  const tkDict = () => { try { return JSON.parse(localStorage.getItem(TK_KEY) || 'null'); } catch { return null; } };
+  const txShares = (b) => (b.type === 'sell' ? Number(b.shares) || 0 : b.price > 0 ? b.amount / b.price : 0);
+  const fmtShares = (n) => (n >= 100 ? n.toFixed(1) : n.toFixed(3));
+  // Shares held per ticker on `at` (after that day's transactions), leaving out transaction `skipId`.
+  function heldOn(c, ticker, at, skipId) {
+    return sum((c.buys || []).filter((b) => b.ticker === ticker && b.date <= at && b.id !== skipId).map((b) => (b.type === 'sell' ? -1 : 1) * txShares(b)));
   }
-  const invRow = (b, val) => `<tr><td>${fmtShort(b.date)}</td><td><b>${esc(b.ticker || '—')}</b></td><td>${money(b.amount)}</td><td>${b.price ? money(b.price) : '—'}</td><td>${b.price > 0 ? (b.amount / b.price).toFixed(3) : '—'}</td></tr><tr class="sub"><td colspan="5"><span class="small">${b.note ? esc(b.note) + ' · ' : ''}benchmark today ${money(val(b))} <span class="inv-gain">(+${money(val(b) - b.amount)})</span></span></td></tr>`;
+  // Walk the register oldest first: holdings by ticker, average cost and realized gain per sell.
+  function invLedger(c) {
+    const pos = {}; const realized = {};
+    [...(c.buys || [])].sort((x, y) => x.date.localeCompare(y.date) || (x.type === 'sell') - (y.type === 'sell')).forEach((b) => {
+      const p = pos[b.ticker] || (pos[b.ticker] = { shares: 0, cost: 0 });
+      if (b.type === 'sell') {
+        const avg = p.shares > 0 ? p.cost / p.shares : 0; const s = Math.min(txShares(b), p.shares);
+        realized[b.id] = { gain: (b.price - avg) * s, avg };
+        p.cost -= avg * s; p.shares -= s;
+      } else { p.shares += txShares(b); p.cost += b.amount; }
+    });
+    return { pos, realized };
+  }
+  // Saved market prices are kept only for tickers still in the register.
+  function pruneInvest(c) {
+    if (!c.prices) return;
+    const keep = new Set((c.buys || []).map((b) => b.ticker));
+    Object.keys(c.prices).forEach((tk) => { if (!keep.has(tk)) delete c.prices[tk]; });
+  }
+  function invHoldings(rate) {
+    const c = invCfg(); const t = todayStr(); const buys = (c.buys || []).slice().sort((x, y) => y.date.localeCompare(x.date) || String(y.id).localeCompare(String(x.id)));
+    const grow = (amt, d, r = rate) => amt * Math.pow(1 + r / 100, Math.max(0, (new Date(t) - new Date(d)) / 864e5) / 365);
+    const val = (b, r = rate) => (b.type === 'sell' ? -1 : 1) * grow(b.amount, b.date, r);
+    const L = invLedger(c);
+    return { buys, val, L, put: sum(buys.map((b) => (b.type === 'sell' ? -1 : 1) * b.amount)), now: sum(buys.map((b) => val(b))), realized: sum(Object.values(L.realized).map((x) => x.gain)) };
+  }
+  const invRow = (b, h) => {
+    const sell = b.type === 'sell'; const v = h.val(b); const r = h.L.realized[b.id];
+    return `<tr class="tx" data-tx="${b.id}"><td>${fmtShort(b.date)}</td><td><b>${esc(b.ticker || '—')}</b>${sell ? ' <span class="tag sell">SELL</span>' : ''}</td><td class="${sell ? 'neg' : ''}">${sell ? '−' : ''}${money(b.amount)}</td><td>${b.price ? money(b.price) : '—'}</td><td>${txShares(b) ? fmtShares(txShares(b)) : '—'}</td></tr>
+      <tr class="sub" data-tx="${b.id}"><td colspan="5"><span class="small">${b.note ? esc(b.note) + ' · ' : ''}${sell && r ? `realized <span class="${r.gain >= 0 ? 'inv-gain' : 'neg'}">${r.gain >= 0 ? '+' : '−'}${money(Math.abs(r.gain))}</span> vs avg cost ${money(r.avg)}` : `benchmark today ${money(v)} <span class="inv-gain">(+${money(v - b.amount)})</span>`}</span></td></tr>`;
+  };
   const invLogHead = '<table class="inv-log"><thead><tr><th>Date</th><th>Ticker</th><th>Amount</th><th>Price / sh</th><th>Shares</th></tr></thead><tbody>';
   function invTracker(rate) {
-    const t = todayStr(); const h = invHoldings(rate); const gain = h.now - h.put;
+    const h = invHoldings(rate); const gain = h.now - h.put; const c = invCfg();
     const key = !!localStorage.getItem(MD_KEY);
+    const saved = Object.keys(c.prices || {});
     return `<section class="card" id="inv-track">
       <div class="head"><h2>Your investments</h2><span class="small">benchmark ~${rate}%/yr</span></div>
-      ${h.buys.length ? `<div class="inv-sum"><div><span class="small">Put in</span><b>${money0(h.put)}</b></div><div><span class="small">Benchmark value</span><b>${money0(h.now)}</b></div><div><span class="small">Assumed gain</span><b class="${gain >= 0 ? 'inv-gain' : 'bad'}">${gain >= 0 ? '+' : '−'}${money(Math.abs(gain))}</b></div></div>` : ''}
-      <div class="inv-add">
-        <div class="grid2" style="gap:8px"><div class="fld"><input id="inv-bd" type="date" value="${t}" aria-label="Date"></div><div class="fld"><input id="inv-bt" placeholder="Ticker (e.g. TSLA)" aria-label="Ticker" autocapitalize="characters"></div></div>
-        <div class="grid2" style="gap:8px"><div class="fld"><span class="pre" aria-hidden="true">$</span><input id="inv-ba" inputmode="decimal" placeholder="Amount" aria-label="Amount"></div><div class="fld"><span class="pre" aria-hidden="true">$</span><input id="inv-bp" inputmode="decimal" placeholder="Price / share" aria-label="Price per share"></div></div>
-        <button class="btn2 block" data-ibuy>+ Log a purchase</button>
-      </div>
+      ${h.buys.length ? `<div class="inv-sum"><div><span class="small">Put in (net)</span><b>${money0(h.put)}</b></div><div><span class="small">Benchmark value</span><b>${money0(h.now)}</b></div><div><span class="small">Assumed gain</span><b class="${gain >= 0 ? 'inv-gain' : 'bad'}">${gain >= 0 ? '+' : '−'}${money(Math.abs(gain))}</b></div></div>
+      <span class="small inv-explain"><b>Put in</b> = your buys minus your sells. <b>Benchmark value</b> = each buy grown at ~${rate}% a year from its date (less sells). <b>Assumed gain</b> = the difference. These change when you add or edit transactions, switch the growth rate, and a little each day. They become your real value and gain once market data syncs.</span>
+      ${h.L && Object.keys(h.L.realized).length ? `<span class="small">Realized from sells: <b class="${h.realized >= 0 ? 'inv-gain' : 'neg'}">${h.realized >= 0 ? '+' : '−'}${money(Math.abs(h.realized))}</b></span>` : ''}` : ''}
+      <div class="inv-bs"><button class="btn-buy" data-txnew="buy">+ Buy</button><button class="btn-sell" data-txnew="sell" ${Object.values(h.L.pos).some((p) => p.shares > 0.0001) ? '' : 'disabled'}>− Sell</button></div>
       <button class="btn block" data-imkt disabled>Sync market data · coming soon</button>
-      <span class="small" style="margin-top:-4px">${key ? 'Your market data key is saved. Fetching real prices for your tickers arrives in a coming update.' : 'Add a market data API key in <a href="#settings">Settings → Sync</a>. Fetching real prices arrives in a coming update.'}</span>
-      ${h.buys.length ? `<div class="stack" id="inv-recent" style="gap:4px"><div class="between"><h3 style="margin:6px 0 0;font-size:15px">Recent transactions</h3><span class="small">latest ${Math.min(5, h.buys.length)} of ${h.buys.length}</span></div>
-      ${invLogHead}${h.buys.slice(0, 5).map((b) => invRow(b, h.val)).join('')}</tbody></table>
-      ${h.buys.length > 5 ? `<button class="btn2 block" data-iall>See all ${h.buys.length} transactions</button>` : ''}</div>` : '<span class="small">Log each purchase: date, ticker, amount and the price per share you paid.</span>'}
+      <span class="small" style="margin-top:-4px">${key ? 'Your market data key is saved. Fetching real prices for your tickers arrives in a coming update.' : 'Add a market data API key in <a href="#settings">Settings → Sync</a>. Fetching real prices arrives in a coming update.'}${saved.length ? ` Saved prices: ${saved.map(esc).join(', ')}. A ticker’s prices are deleted once it’s no longer in your transactions.` : ''}</span>
+      ${h.buys.length ? `<div class="stack" id="inv-recent" style="gap:4px"><div class="between"><h3 style="margin:6px 0 0;font-size:15px">Recent transactions</h3><span class="small">latest ${Math.min(5, h.buys.length)} of ${h.buys.length} · tap to edit</span></div>
+      ${invLogHead}${h.buys.slice(0, 5).map((b) => invRow(b, h)).join('')}</tbody></table>
+      ${h.buys.length > 5 ? `<button class="btn2 block" data-iall>See all ${h.buys.length} transactions</button>` : ''}</div>` : '<span class="small">Tap Buy to log your first purchase: ticker, date, amount and the price per share you paid.</span>'}
     </section>`;
   }
   function openAllTx() {
@@ -3377,14 +3421,132 @@
       <div class="overlay sheet-wrap" data-bg>
         <div class="sheet dark" role="dialog" aria-modal="true" aria-labelledby="tx-t">
           <div class="grab" aria-hidden="true"></div>
-          <div class="between"><h2 id="tx-t" style="margin:0;font-size:20px;font-weight:900">All transactions</h2><span class="small">${h.buys.length} · ${money0(h.put)} put in</span></div>
-          ${invLogHead}${h.buys.map((b) => invRow(b, h.val)).join('')}</tbody></table>
-          <span class="small">Benchmark = what each purchase would be worth at ~${rate}% a year since its date.</span>
+          <div class="between"><h2 id="tx-t" style="margin:0;font-size:20px;font-weight:900">All transactions</h2><span class="small">${h.buys.length} · ${money0(h.put)} net put in · tap to edit</span></div>
+          ${invLogHead}${h.buys.map((b) => invRow(b, h)).join('')}</tbody></table>
+          <span class="small">Benchmark = what each purchase would be worth at ~${rate}% a year since its date. Realized = sale price vs your average cost.</span>
           <button class="btn block" data-txclose>Done</button>
         </div>
       </div>`);
     layer.querySelector('[data-bg]').onclick = (ev) => { if (ev.target.hasAttribute('data-bg')) close(); };
     layer.querySelector('[data-txclose]').onclick = close;
+    layer.querySelectorAll('[data-tx]').forEach((r) => { r.onclick = () => { close(); openTx(null, r.dataset.tx); }; });
+  }
+  // Buy / sell sheet. kind = 'buy' | 'sell' for a new one, or id to edit an existing transaction.
+  function openTx(kind, id) {
+    const c = invCfg(); const t = todayStr();
+    const ex = id ? (c.buys || []).find((b) => b.id === id) : null;
+    const sell = (ex ? ex.type : kind) === 'sell';
+    const f = ex ? { ticker: ex.ticker || '', date: ex.date, amount: ex.amount, shares: ex.type === 'sell' ? ex.shares : '', price: ex.price || '', note: ex.note || '' } : { ticker: '', date: t, amount: '', shares: '', price: '', note: '' };
+    const dict = tkDict();
+    const held = Object.entries(invLedger(c).pos).filter(([, p]) => p.shares > 0.0001).map(([tk]) => tk);
+    const close = openLayer(`
+      <div class="overlay sheet-wrap" data-bg>
+        <div class="sheet dark" role="dialog" aria-modal="true" aria-labelledby="txs-t">
+          <div class="grab" aria-hidden="true"></div>
+          <div class="between"><h2 id="txs-t" style="margin:0;font-size:20px;font-weight:900">${ex ? 'Edit ' : ''}${sell ? 'Sell' : 'Buy'}</h2><span class="tag ${sell ? 'sell' : 'buy'}">${sell ? 'SELL' : 'BUY'}</span></div>
+          <div class="stack" style="gap:6px"><label class="f" for="tx-tk">Ticker</label><div class="fld"><input id="tx-tk" autocomplete="off" autocapitalize="characters" placeholder="${dict ? 'Search ticker or company' : 'e.g. TSLA'}" value="${esc(f.ticker)}"></div>
+            <ul class="tk-list" id="tx-sug" hidden></ul><span class="small" id="tx-tkn"></span></div>
+          ${sell && held.length ? `<div class="row" style="gap:6px;flex-wrap:wrap">${held.map((tk) => `<button type="button" class="chip tk-chip" data-pick="${tk}">${esc(tk)}</button>`).join('')}</div>` : ''}
+          <div class="stack" style="gap:6px"><label class="f" for="tx-d">Date</label><div class="fld"><input id="tx-d" type="date" value="${f.date}"></div></div>
+          <div class="grid2" style="gap:8px">
+            ${sell ? `<div class="stack" style="gap:6px"><label class="f" for="tx-sh">Shares sold</label><div class="fld"><input id="tx-sh" inputmode="decimal" placeholder="0" value="${f.shares}"></div></div>`
+              : `<div class="stack" style="gap:6px"><label class="f" for="tx-a">Amount</label><div class="fld"><span class="pre" aria-hidden="true">$</span><input id="tx-a" inputmode="decimal" placeholder="0.00" value="${f.amount}"></div></div>`}
+            <div class="stack" style="gap:6px"><label class="f" for="tx-p">Price / share</label><div class="fld"><span class="pre" aria-hidden="true">$</span><input id="tx-p" inputmode="decimal" placeholder="0.00" value="${f.price}"></div></div>
+          </div>
+          <div class="tx-calc" id="tx-calc"></div>
+          <div class="stack" style="gap:6px"><label class="f" for="tx-n">Note (optional)</label><div class="fld"><input id="tx-n" maxlength="40" value="${esc(f.note)}"></div></div>
+          <button class="${sell ? 'btn-sell' : 'btn-buy'} block" data-txsave>${ex ? 'Save changes' : sell ? 'Record sell' : 'Record buy'}</button>
+          <div class="seg"><button class="btn2" data-txcancel>Cancel</button>${ex ? '<button class="btn-danger" data-txdel>Delete</button>' : ''}</div>
+        </div>
+      </div>`);
+    const q = (s) => layer.querySelector(s);
+    const num = (s) => { const el = q(s); if (!el) return NaN; const v = parseMoney(el.value); return el.value.trim() === '' ? NaN : v; };
+    const name = (tk) => dict?.list.find((x) => x[0] === tk)?.[1];
+    const calc = () => {
+      const tk = q('#tx-tk').value.trim().toUpperCase(), d = q('#tx-d').value, p = num('#tx-p');
+      const nm = name(tk);
+      const typing = !q('#tx-sug').hidden;
+      q('#tx-tkn').innerHTML = !tk ? '' : nm ? `<span class="inv-gain">✓</span> ${esc(nm)}` : dict && !typing ? `<span class="neg">Not in the ticker list.</span> Check the symbol.` : '';
+      let html = '';
+      if (sell) {
+        const have = tk && validDate(d) ? heldOn(c, tk, d, ex?.id) : 0, s = num('#tx-sh');
+        const L = invLedger({ buys: (c.buys || []).filter((b) => b.id !== ex?.id && b.date <= d) }).pos[tk];
+        const avg = L && L.shares > 0 ? L.cost / L.shares : 0;
+        html = tk ? `<span>You hold <b>${fmtShares(have)}</b> ${esc(tk)} shares on ${fmtDate(d).slice(0, 5)}${avg ? ` · avg cost ${money(avg)}` : ''}</span>` : '<span>Pick a ticker you own.</span>';
+        if (s > 0 && p > 0) html += `<span>Sale ${money(s * p)}${avg ? ` · realized <b class="${(p - avg) >= 0 ? 'inv-gain' : 'neg'}">${p - avg >= 0 ? '+' : '−'}${money(Math.abs((p - avg) * s))}</b>` : ''}</span>`;
+        if (s > have + 0.0001) html += '<span class="neg">That’s more shares than you hold on that date.</span>';
+      } else {
+        const a = num('#tx-a');
+        if (a > 0 && p > 0) html = `<span>= <b>${fmtShares(a / p)}</b> shares</span>`;
+        else if (a > 0) html = '<span>Leave price blank and it fills in from that day’s close once market data is synced.</span>';
+      }
+      q('#tx-calc').innerHTML = html;
+    };
+    const sug = () => {
+      const v = q('#tx-tk').value.trim().toLowerCase(), ul = q('#tx-sug');
+      if (!dict || v.length < 1) { ul.hidden = true; return calc(); }
+      const m = dict.list.filter(([s, n]) => s.toLowerCase().startsWith(v)).concat(dict.list.filter(([s, n]) => !s.toLowerCase().startsWith(v) && n.toLowerCase().includes(v))).slice(0, 6);
+      ul.innerHTML = m.map(([s, n]) => `<li><button type="button" data-pick="${esc(s)}"><b>${esc(s)}</b><span>${esc(n)}</span></button></li>`).join('');
+      ul.hidden = !m.length || (m.length === 1 && m[0][0].toLowerCase() === v);
+      ul.querySelectorAll('[data-pick]').forEach((b) => { b.onclick = () => pick(b.dataset.pick); });
+      calc();
+    };
+    const pick = (s) => { q('#tx-tk').value = s; q('#tx-sug').hidden = true; calc(); };
+    layer.querySelectorAll('.tk-chip').forEach((b) => { b.onclick = () => pick(b.dataset.pick); });
+    q('#tx-tk').oninput = sug;
+    ['#tx-d', '#tx-a', '#tx-sh', '#tx-p'].forEach((s) => { const el = q(s); if (el) el.oninput = calc; });
+    calc();
+    q('[data-bg]').onclick = (ev) => { if (ev.target.hasAttribute('data-bg')) close(); };
+    q('[data-txcancel]').onclick = close;
+    q('[data-txdel]')?.addEventListener('click', async () => {
+      const rest = c.buys.filter((b) => b.id !== ex.id);
+      const short = rest.filter((b) => b.type === 'sell').find((s) => heldOn({ buys: rest }, s.ticker, s.date) < -0.0001);
+      if (short) return toast(`Can’t delete: your ${short.ticker} sell on ${fmtDate(short.date)} needs these shares. Delete or edit that sell first.`);
+      const ok = await ask({ title: 'Delete this transaction?', message: `${esc(ex.ticker)} ${sell ? 'sell' : 'buy'} on ${fmtDate(ex.date)} for ${money(ex.amount)}.`, ok: 'Delete', danger: true });
+      if (!ok) return;
+      c.buys = rest; pruneInvest(c); save(); close(); toast('Transaction deleted'); render(true);
+    });
+    q('[data-txsave]').onclick = () => {
+      const tk = q('#tx-tk').value.trim().toUpperCase(), d = q('#tx-d').value, p = num('#tx-p'), note = q('#tx-n').value.trim();
+      if (!tk) return toast('Enter a ticker');
+      if (!validDate(d)) return toast('Enter a date');
+      let rec;
+      if (sell) {
+        const s = num('#tx-sh');
+        if (!(s > 0)) return toast('Enter the shares sold');
+        if (!(p > 0)) return toast('Enter the sale price per share');
+        if (s > heldOn(c, tk, d, ex?.id) + 0.0001) return toast(`You hold fewer ${tk} shares than that on ${fmtDate(d)}`);
+        rec = { type: 'sell', ticker: tk, date: d, shares: s, price: p, amount: round2(s * p), note };
+      } else {
+        const a = num('#tx-a');
+        if (!(a > 0)) return toast('Enter the amount');
+        rec = { type: 'buy', ticker: tk, date: d, amount: a, price: p > 0 ? p : null, note };
+      }
+      // A buy edited later must not leave an existing sell short of shares.
+      const after = (c.buys || []).map((b) => (b.id === ex?.id ? { ...b, ...rec } : b)).concat(ex ? [] : [{ id: '_new', ...rec }]);
+      const short = after.filter((b) => b.type === 'sell').find((s) => heldOn({ buys: after }, s.ticker, s.date) < -0.0001);
+      if (short) return toast(`That would leave your ${short.ticker} sell on ${fmtDate(short.date)} without enough shares`);
+      if (ex) Object.assign(ex, rec); else (c.buys = c.buys || []).push({ id: uid(), ...rec });
+      pruneInvest(c); save(); close(); toast(ex ? 'Transaction updated' : sell ? 'Sell recorded' : 'Buy recorded'); render(true);
+    };
+  }
+  // Ticker dictionary: downloaded with the user's key, kept on this device, refreshed about monthly.
+  async function downloadTickers(prov, key) {
+    let list = [];
+    if (prov === 'alphavantage') {
+      const txt = await (await fetch(`https://www.alphavantage.co/query?function=LISTING_STATUS&apikey=${encodeURIComponent(key)}`)).text();
+      list = txt.split('\n').slice(1).map((l) => l.split(',')).filter((r) => r[0] && r[1]).map((r) => [r[0].trim(), r[1].trim()]);
+    } else {
+      for (const ep of ['stocks?country=United%20States', 'etfs?country=United%20States']) {
+        const j = await (await fetch(`https://api.twelvedata.com/${ep}&apikey=${encodeURIComponent(key)}`)).json();
+        if (j.status === 'error') throw new Error(j.message || 'The key was not accepted');
+        (j.data || []).forEach((r) => list.push([r.symbol, r.name]));
+      }
+    }
+    const seen = new Set(); list = list.filter(([s]) => s && !seen.has(s) && seen.add(s)).sort((a, b) => a[0].localeCompare(b[0]));
+    if (!list.length) throw new Error('No tickers came back');
+    localStorage.setItem(TK_KEY, JSON.stringify({ at: new Date().toISOString(), prov, list }));
+    return list.length;
   }
   function invMine(c, rate, monthly) {
     const h = invHoldings(rate);
@@ -3503,7 +3665,7 @@
         <p class="small" style="margin:4px 0 0">Conservative ~5%, Moderate ~8%, Aggressive ~11% a year are planning estimates, not promises. Real markets go up and down from year to year.</p>
       </section>
       <section class="card" id="inv-chart">
-        <div class="head"><h2>The snowball</h2><span class="small">next 15 years · ~${rate}%/yr</span></div>
+        <div class="head"><h2>Estimated growth</h2><span class="small">next 15 years · ~${rate}%/yr</span></div>
         ${invSeg(c)}
         ${invChart(g15, 15, 'Growth over 15 years')}
       </section>
@@ -3524,12 +3686,14 @@
   }
   function bindInvest() {
     const c = invCfg(); const q = (s) => app.querySelector(s);
-    app.querySelectorAll('[data-irate]').forEach((b) => { b.onclick = () => { c.rate = b.dataset.irate; save(); render(true); }; });
+    app.querySelectorAll('[data-irate]').forEach((b) => { b.onclick = () => { c.rate = b.dataset.irate; save(); render(true); if (c.rate === 'custom') setTimeout(() => app.querySelector('[data-icustom]')?.focus(), 0); }; });
+    app.querySelectorAll('[data-icustom]').forEach((i) => { i.onchange = () => { const v = parseFloat(i.value); if (Number.isNaN(v) || v < -20 || v > 30) { toast('Enter a growth rate from −20% to 30%'); i.value = c.custom; return; } c.custom = Math.round(v * 10) / 10; save(); render(true); }; });
     q('[data-iextra]').onclick = () => { c.monthly = invAvail().amt; save(); render(true); };
     q('#inv-m').onchange = (e) => { const v = parseMoney(e.target.value); if (!Number.isNaN(v)) { c.monthly = v; save(); render(true); } };
     q('#inv-s').onchange = (e) => { const v = e.target.value.trim() === '' ? 0 : parseMoney(e.target.value); if (!Number.isNaN(v)) { c.start = v; save(); render(true); } };
     q('[data-iall]')?.addEventListener('click', openAllTx);
-    q('[data-ibuy]').onclick = () => { const amt = parseMoney(q('#inv-ba').value), pr = parseMoney(q('#inv-bp').value), dt = q('#inv-bd').value, tk = q('#inv-bt').value.trim().toUpperCase(); if (Number.isNaN(amt) || !(amt > 0) || !validDate(dt)) return toast('Enter a date and an amount'); (c.buys = c.buys || []).push({ id: uid(), date: dt, ticker: tk, amount: amt, price: Number.isNaN(pr) ? null : pr, note: '' }); save(); render(true); };
+    app.querySelectorAll('[data-txnew]').forEach((b) => { b.onclick = () => openTx(b.dataset.txnew); });
+    app.querySelectorAll('#inv-recent [data-tx]').forEach((r) => { r.onclick = () => openTx(null, r.dataset.tx); });
   }
   const VIEWS = {
     invest: [viewInvest, bindInvest],

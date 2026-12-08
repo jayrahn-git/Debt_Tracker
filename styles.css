@@ -424,3 +424,28 @@ button[data-imkt][disabled] { opacity: .45; }
 .inv-tbl tr.muted td { color: var(--muted); font-weight: 400; }
 .sheet .inv-log td { color: #fff; }
 .app-ver { align-self: flex-start; margin-top: 4px; font-size: 11px; font-weight: 700; letter-spacing: .3px; color: var(--muted); background: rgba(255,255,255,.08); border-radius: 6px; padding: 2px 8px; }
+/* Buy / sell */
+.inv-bs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.btn-buy, .btn-sell { min-height: 46px; border: 0; border-radius: 10px; font: inherit; font-weight: 900; font-size: 15px; color: #fff; cursor: pointer; }
+.btn-buy { background: #2F9E6A; }
+.btn-sell { background: #D14B4B; }
+.btn-buy.block, .btn-sell.block { width: 100%; }
+.btn-sell[disabled] { opacity: .4; }
+.tag.sell { background: #D14B4B; color: #fff; font-size: 9.5px; padding: 1px 5px; vertical-align: 1px; }
+.tag.buy { background: #2F9E6A; color: #fff; }
+.inv-log td.neg, .neg { color: #FF8A8A; }
+.inv-log tr[data-tx] { cursor: pointer; }
+.tk-list { list-style: none; margin: 0; padding: 4px; border-radius: 10px; background: #0E1230; border: 1px solid var(--line); }
+.tk-list button { display: flex; gap: 10px; align-items: baseline; width: 100%; text-align: left; background: transparent; border: 0; color: #fff; font: inherit; font-size: 14px; padding: 8px; border-radius: 8px; cursor: pointer; }
+.tk-list button span { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-list button:hover { background: rgba(255,255,255,.08); }
+.tk-chip { cursor: pointer; border: 1px solid rgba(255,255,255,.3); background: transparent; color: #fff; font: inherit; font-weight: 700; }
+.tx-calc { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.tx-calc:empty { display: none; }
+.tk-status { gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--panel-2); align-items: center; }
+.inv-custom { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.inv-custom .fld { width: 96px; }
+.inv-custom .fld .post { color: var(--muted); font-weight: 700; padding-right: 10px; }
+.card.light .inv-custom .fld { background: #fff; border-color: rgba(26,29,58,.25); }
+.card.light .inv-custom .fld input, .card.light .inv-custom label { color: var(--ink); }
+.inv-explain { line-height: 1.4; }
