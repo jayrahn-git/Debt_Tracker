@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v19'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v20'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -3201,6 +3201,14 @@
 
   navigator.storage?.persisted?.().then((p) => p || navigator.storage.persist()).catch(() => {});
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    // Check for a new version on every open and whenever the app comes back to the screen; when one
+    // takes over, reload once so the new files are used right away.
+    const hadSW = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded) { reloaded = true; location.reload(); } });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    }).catch(() => {});
   }
 })();
