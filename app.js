@@ -571,7 +571,6 @@
         <div class="between" style="font-size:13px;color:var(--ink-muted);flex-wrap:wrap"><span><b style="color:var(--ink)">${pct.toFixed(0)}%</b> paid off · ${money0(paid)}</span><span>Debt-free <b style="color:var(--ink)">${remaining <= 0 ? 'now' : freeKey ? monthLabel(freeKey, true) : '—'}</b></span></div>
         ${progressRow()}
       </section>
-      ${promoCard()}
       <section class="grid2">
         ${cashTile()}
         ${interestTile()}
@@ -579,10 +578,11 @@
       ${incomeVsExpensesCard()}
       ${next14Tile()}
       ${pieCard()}
+      ${promoCard()}
       ${debtsCard()}`;
   }
 
-  // Home: 0% promo deadlines, soonest first, with the forecast's verdict for each.
+  // Home: deferred-interest deadlines (true 0% promos left out), soonest first, with the forecast's verdict for each.
   function promoStatus() {
     const t = todayStr();
     const open = state.debts.filter((d) => isOpen(d, t) && promosOf(d).some((q) => q.end > t));
@@ -605,7 +605,7 @@
     return out.sort((a, b) => a.b.p.end.localeCompare(b.b.p.end));
   }
   function promoCard() {
-    const ps = promoStatus();
+    const ps = promoStatus().filter((x) => x.b.p.kind === 'deferred');
     if (!ps.length) return '';
     const md = (x) => fmtDate(x).slice(0, 5);
     const f = cashForecast();
@@ -630,8 +630,8 @@
       </li>`;
     }).join('');
     return `<section class="card" id="promos" style="gap:8px">
-      <div class="between" style="align-items:baseline"><h2>0% promo deadlines</h2><span class="small">soonest first</span></div>
-      <span class="small">Deferred-interest promos charge all the interest since they started if any balance is left, so the paydown and sweep fund them first: what’s left is spread evenly over the months until 60 days before each one ends, and re-spread whenever extra goes in. True 0% promos just start charging the APR when they end.</span>
+      <div class="between" style="align-items:baseline"><h2>Deferred Interest Deadlines</h2><span class="small">soonest first</span></div>
+      <span class="small">Paydowns aim to clear each balance 60 days before its deadline, as a safety buffer.</span>
       <ul class="promo-list">${rows}</ul>
     </section>`;
   }
