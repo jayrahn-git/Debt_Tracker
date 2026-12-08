@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v24'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v25'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -3174,9 +3174,9 @@
   const invRate = (c) => (c.rate === 'custom' ? Number(c.custom) || 0 : INV_RATES.find((r) => r[0] === c.rate)[2]);
   const invMonths = (a, b) => { const [y1, m1] = a.split('-').map(Number), [y2, m2] = b.split('-').map(Number); return (y2 - y1) * 12 + (m2 - m1); };
   function invGrow(monthly, rate, years, start = 0, startPut = start) {
-    const r = rate / 1200; let bal = start; const pts = [[0, startPut, start]]; let put = startPut;
-    for (let m = 1; m <= years * 12; m++) { bal = bal * (1 + r) + monthly; put += monthly; if (m % 12 === 0) pts.push([m / 12, put, bal]); }
-    return { bal, put, gain: bal - put, pts };
+    const r = rate / 1200; let bal = start; const pts = [[0, startPut, start]]; let put = startPut; const mo = [[Math.round(startPut), Math.round(start)]];
+    for (let m = 1; m <= years * 12; m++) { bal = bal * (1 + r) + monthly; put += monthly; mo.push([Math.round(put), Math.round(bal)]); if (m % 12 === 0) pts.push([m / 12, put, bal]); }
+    return { bal, put, gain: bal - put, pts, mo };
   }
   function invFree() {
     const t = todayStr(); const sf = sweepForecast();
@@ -3343,18 +3343,69 @@
       <div class="inv-custom"><label class="small" style="font-weight:700">Custom yearly growth</label><div class="fld"><input data-icustom inputmode="decimal" value="${c.custom}" aria-label="Custom yearly growth percent"><span class="post" aria-hidden="true">%</span></div><span class="small">−20% to 30%</span></div>` : ''}`;
   }
   // Stacked "put in" vs growth chart for an invGrow() result over `yrs` years.
+  // Growth chart with a draggable year line: markers where it meets the top of the growth (total value) and
+  // put-in (invested) areas, each with a call-out. The slider under it does the same from the keyboard.
+  const IC = { W: 330, H: 150, top: 10 };
   function invChart(g, yrs, note) {
-    const W = 330, Hh = 150, X = (y) => 10 + (y / yrs) * (W - 10), max = g.bal || 1, Y = (v) => 10 + Hh - (v / max) * Hh;
+    const X = (y) => 10 + (y / yrs) * (IC.W - 10), max = g.bal || 1, Y = (v) => IC.top + IC.H - (v / max) * IC.H;
     const area = (i) => `M${X(0)},${Y(0)} ` + g.pts.map((p) => `L${X(p[0])},${Y(p[i])}`).join(' ') + ` L${X(yrs)},${Y(0)} Z`;
-    const cross = g.pts.find(([y, p, b]) => y > 0 && b - p >= p);
-    return `<svg viewBox="0 0 340 185" width="100%" role="img" aria-label="${esc(note)}">
+    const n = yrs * 12;
+    return `<div class="inv-ch" data-yrs="${yrs}" data-max="${max}" data-mo='${JSON.stringify(g.mo)}'>
+        <div class="inv-ch-read" aria-live="polite"></div>
+        <svg viewBox="0 0 340 185" width="100%" role="img" aria-label="${esc(note)}">
           <g stroke="rgba(255,255,255,.12)"><line x1="10" y1="10" x2="330" y2="10"/><line x1="10" y1="85" x2="330" y2="85"/><line x1="10" y1="160" x2="330" y2="160"/></g>
           <path d="${area(2)}" fill="#4CC38A" opacity=".85"/><path d="${area(1)}" fill="#7C8CF8"/>
-          ${cross ? `<line x1="${X(cross[0])}" y1="10" x2="${X(cross[0])}" y2="160" stroke="#fff" stroke-dasharray="3 3"/><text x="${X(cross[0]) - 5}" y="74" fill="#fff" font-size="10.5" font-weight="700" text-anchor="end">Year ${cross[0]}: growth passes</text><text x="${X(cross[0]) - 5}" y="87" fill="#fff" font-size="10.5" font-weight="700" text-anchor="end">what you put in</text>` : ''}
-          <text x="326" y="${Y(g.bal) + 16}" fill="#fff" font-size="11" font-weight="700" text-anchor="end">${money0(g.bal)}</text>
-          <g fill="#C9D0F0" font-size="10">${[0, 5, 10, 15].map((y) => `<text x="${X(y)}" y="176" text-anchor="${y ? (y === 15 ? 'end' : 'middle') : 'start'}">${y ? 'Yr ' + y : 'Now'}</text>`).join('')}</g>
+          <g fill="#C9D0F0" font-size="10">${[0, 5, 10, 15].filter((y) => y <= yrs).map((y) => `<text x="${X(y)}" y="176" text-anchor="${y ? (y === yrs ? 'end' : 'middle') : 'start'}">${y ? 'Yr ' + y : 'Now'}</text>`).join('')}</g>
+          <g class="ch-scrub">
+            <line class="ch-line" y1="6" y2="160" stroke="#fff" stroke-width="1.5" stroke-dasharray="3 3"/>
+            <g class="ch-tot"><rect rx="4" height="17" fill="#1E7A52"/><text font-size="10.5" font-weight="900" fill="#fff"></text></g>
+            <g class="ch-put"><rect rx="4" height="17" fill="#3F4FC4"/><text font-size="10.5" font-weight="900" fill="#fff"></text></g>
+            <circle class="ch-dot-tot" r="5" fill="#4CC38A" stroke="#fff" stroke-width="2"/>
+            <circle class="ch-dot-put" r="5" fill="#7C8CF8" stroke="#fff" stroke-width="2"/>
+          </g>
+          <rect class="ch-hit" x="0" y="0" width="340" height="168" fill="transparent"/>
         </svg>
-        <div class="row small" style="gap:14px"><span class="row" style="gap:6px"><span style="width:12px;height:12px;border-radius:3px;background:#7C8CF8"></span>Money you put in</span><span class="row" style="gap:6px"><span style="width:12px;height:12px;border-radius:3px;background:#4CC38A"></span>Growth</span></div>`;
+        <input class="inv-ch-range" type="range" min="0" max="${n}" step="1" value="${n}" aria-label="Pick a point in time">
+        <div class="row small" style="gap:14px;flex-wrap:wrap"><span class="row" style="gap:6px"><span style="width:12px;height:12px;border-radius:3px;background:#7C8CF8"></span>Money you put in</span><span class="row" style="gap:6px"><span style="width:12px;height:12px;border-radius:3px;background:#4CC38A"></span>Growth</span><span style="margin-left:auto">Drag the line to explore</span></div>
+      </div>`;
+  }
+  function bindInvCharts(root) {
+    root.querySelectorAll('.inv-ch').forEach((el) => {
+      const yrs = Number(el.dataset.yrs), max = Number(el.dataset.max), mo = JSON.parse(el.dataset.mo), n = yrs * 12;
+      const X = (m) => 10 + (m / n) * (IC.W - 10), Y = (v) => IC.top + IC.H - (v / max) * IC.H;
+      const svg = el.querySelector('svg'), range = el.querySelector('.inv-ch-range'), q = (s) => el.querySelector(s);
+      const label = (sel, x, y, txt) => {
+        const g = q(sel), t = g.querySelector('text'), r = g.querySelector('rect');
+        t.textContent = txt; const w = txt.length * 5.9 + 10; const left = x > 200;
+        const bx = Math.max(2, Math.min(338 - w, left ? x - w - 9 : x + 9)), by = Math.max(0, Math.min(150, y - 8.5));
+        r.setAttribute('x', bx); r.setAttribute('y', by); r.setAttribute('width', w); t.setAttribute('x', bx + 5); t.setAttribute('y', by + 12.5);
+        return by;
+      };
+      const set = (m) => {
+        m = Math.max(0, Math.min(n, Math.round(m))); const [put, bal] = mo[m]; const x = X(m);
+        q('.ch-line').setAttribute('x1', x); q('.ch-line').setAttribute('x2', x);
+        const yt = Y(bal), yp = Y(put);
+        q('.ch-dot-tot').setAttribute('cx', x); q('.ch-dot-tot').setAttribute('cy', yt);
+        q('.ch-dot-put').setAttribute('cx', x); q('.ch-dot-put').setAttribute('cy', yp);
+        // keep the two call-outs apart: total above, invested below when they'd overlap
+        const close = yp - yt < 20;
+        label('.ch-tot', x, close ? Math.min(yt, yp) - 11 : yt, `${money0(bal)} total`);
+        label('.ch-put', x, close ? Math.max(yt, yp) + 11 : yp, `${money0(put)} invested`);
+        const when = m ? monthLabel(monthKey(addMonths(todayStr(), m)), true) : 'Today';
+        const yy = Math.floor(m / 12), mm = m % 12;
+        q('.inv-ch-read').innerHTML = `<b>${when}</b> <span class="small">${m ? `· ${yy ? `${yy} yr` : ''}${yy && mm ? ' ' : ''}${mm ? `${mm} mo` : ''} from now` : ''}</span><span class="inv-ch-nums"><span>Total <b class="inv-gain">${money0(bal)}</b></span><span>Invested <b>${money0(put)}</b></span><span>Growth <b>${bal - put >= 0 ? '+' : '−'}${money0(Math.abs(bal - put))}</b></span></span>`;
+        range.value = m; range.setAttribute('value', m);
+      };
+      const fromEvent = (ev) => { const r = svg.getBoundingClientRect(); const vx = (ev.clientX - r.left) / r.width * 340; return (vx - 10) / (IC.W - 10) * n; };
+      let drag = false;
+      const hit = q('.ch-hit');
+      hit.addEventListener('pointerdown', (ev) => { drag = true; hit.setPointerCapture(ev.pointerId); set(fromEvent(ev)); });
+      hit.addEventListener('pointermove', (ev) => { if (drag) set(fromEvent(ev)); });
+      hit.addEventListener('pointerup', () => { drag = false; });
+      hit.addEventListener('pointercancel', () => { drag = false; });
+      range.addEventListener('input', () => set(Number(range.value)));
+      set(n);
+    });
   }
   /* Investment register: buys and sells. A buy stores amount + price (shares = amount / price);
      a sell stores shares + price (amount = shares × price). Realized gains use average cost. */
@@ -3846,6 +3897,7 @@
     q('[data-iextra]').onclick = () => { c.monthly = invAvail().amt; save(); render(true); };
     q('#inv-m').onchange = (e) => { const v = parseMoney(e.target.value); if (!Number.isNaN(v)) { c.monthly = v; save(); render(true); } };
     q('#inv-s').onchange = (e) => { const v = e.target.value.trim() === '' ? 0 : parseMoney(e.target.value); if (!Number.isNaN(v)) { c.start = v; save(); render(true); } };
+    bindInvCharts(app);
     q('[data-iall]')?.addEventListener('click', openAllTx);
     q('[data-imkt]')?.addEventListener('click', async () => {
       if (mktBusy) return; mktBusy = true;

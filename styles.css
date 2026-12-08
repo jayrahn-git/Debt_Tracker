@@ -461,3 +461,12 @@ button[data-imkt][disabled] { opacity: .45; }
 i.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
 .tag.auto { margin-left: 4px; font-size: 9px; padding: 1px 4px; vertical-align: middle; }
 .inv-tbl tr.actual td { color: #7EEBB0; }
+.inv-ch { display: flex; flex-direction: column; gap: 6px; }
+.inv-ch svg { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.inv-ch .ch-hit { cursor: ew-resize; }
+.inv-ch-read { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-height: 40px; font-size: 14px; }
+.inv-ch-nums { display: flex; gap: 12px; width: 100%; font-size: 13px; color: var(--muted); }
+.inv-ch-nums b { color: #fff; font-size: 15px; }
+.inv-ch-nums b.inv-gain { color: #7EEBB0; }
+.inv-ch-range { width: 100%; accent-color: #FFD88A; margin: 0; }
+.inv-ch-nums > span { display: flex; flex-direction: column; flex: 1; gap: 1px; }
