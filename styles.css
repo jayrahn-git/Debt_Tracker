@@ -450,3 +450,14 @@ button[data-imkt][disabled] { opacity: .45; }
 .card.light .inv-custom .fld { background: #fff; border-color: rgba(26,29,58,.25); }
 .card.light .inv-custom .fld input, .card.light .inv-custom label { color: var(--ink); }
 .inv-explain { line-height: 1.4; }
+.hold-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.hold-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); }
+.hold-row:first-child { border-top: 0; padding-top: 2px; }
+.hold-bar { display: flex; height: 12px; border-radius: 4px; background: rgba(255, 255, 255, .06); overflow: hidden; }
+.hold-bar i { display: block; height: 100%; }
+.hb-cost { background: #8FA8FF; }
+.hb-gain { background: #7EEBB0; }
+.hb-loss { background: repeating-linear-gradient(135deg, #FF8A8A 0 4px, rgba(255, 138, 138, .45) 4px 8px); }
+i.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.tag.auto { margin-left: 4px; font-size: 9px; padding: 1px 4px; vertical-align: middle; }
+.inv-tbl tr.actual td { color: #7EEBB0; }

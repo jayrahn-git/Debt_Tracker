@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v23'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v24'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -3393,23 +3393,28 @@
     return { buys, val, L, put: sum(buys.map((b) => (b.type === 'sell' ? -1 : 1) * b.amount)), now: sum(buys.map((b) => val(b))), realized: sum(Object.values(L.realized).map((x) => x.gain)) };
   }
   const invRow = (b, h) => {
-    const sell = b.type === 'sell'; const v = h.val(b); const r = h.L.realized[b.id];
-    return `<tr class="tx" data-tx="${b.id}"><td>${fmtShort(b.date)}</td><td><b>${esc(b.ticker || '—')}</b>${sell ? ' <span class="tag sell">SELL</span>' : ''}</td><td class="${sell ? 'neg' : ''}">${sell ? '−' : ''}${money(b.amount)}</td><td>${b.price ? money(b.price) : '—'}</td><td>${txShares(b) ? fmtShares(txShares(b)) : '—'}</td></tr>
-      <tr class="sub" data-tx="${b.id}"><td colspan="5"><span class="small">${b.note ? esc(b.note) + ' · ' : ''}${sell && r ? `realized <span class="${r.gain >= 0 ? 'inv-gain' : 'neg'}">${r.gain >= 0 ? '+' : '−'}${money(Math.abs(r.gain))}</span> vs avg cost ${money(r.avg)}` : `benchmark today ${money(v)} <span class="inv-gain">(+${money(v - b.amount)})</span>`}</span></td></tr>`;
+    const sell = b.type === 'sell'; const v = h.val(b); const r = h.L.realized[b.id]; const lc = !sell && b.price > 0 ? lastClose(invCfg(), b.ticker) : null; const mv = lc ? txShares(b) * lc.close : null;
+    return `<tr class="tx" data-tx="${b.id}"><td>${fmtShort(b.date)}</td><td><b>${esc(b.ticker || '—')}</b>${sell ? ' <span class="tag sell">SELL</span>' : ''}</td><td class="${sell ? 'neg' : ''}">${sell ? '−' : ''}${money(b.amount)}</td><td>${b.price ? money(b.price) : '—'}${b.priceAuto ? '<span class="tag auto" title="Filled in from that day’s close">close</span>' : ''}</td><td>${txShares(b) ? fmtShares(txShares(b)) : '—'}</td></tr>
+      <tr class="sub" data-tx="${b.id}"><td colspan="5"><span class="small">${b.note ? esc(b.note) + ' · ' : ''}${sell && r ? `realized <span class="${r.gain >= 0 ? 'inv-gain' : 'neg'}">${r.gain >= 0 ? '+' : '−'}${money(Math.abs(r.gain))}</span> vs avg cost ${money(r.avg)}` : mv != null ? `now ${money(mv)} <span class="${mv >= b.amount ? 'inv-gain' : 'neg'}">(${sgn(mv - b.amount)})</span>` : `benchmark today ${money(v)} <span class="inv-gain">(+${money(v - b.amount)})</span>`}</span></td></tr>`;
   };
   const invLogHead = '<table class="inv-log"><thead><tr><th>Date</th><th>Ticker</th><th>Amount</th><th>Price / sh</th><th>Shares</th></tr></thead><tbody>';
   function invTracker(rate) {
-    const h = invHoldings(rate); const gain = h.now - h.put; const c = invCfg();
-    const key = !!localStorage.getItem(MD_KEY);
-    const saved = Object.keys(c.prices || {});
+    const h = invHoldings(rate); const c = invCfg(); const m = invMarket(c);
+    const key = !!localStorage.getItem(MD_KEY); const bench = h.now - h.put; const real = m.unreal + m.realized;
+    const lastSync = c.pricesAt ? new Date(c.pricesAt) : null;
+    const tks = [...new Set((c.buys || []).map((b) => b.ticker))];
+    const boxes = !h.buys.length ? '' : m.live
+      ? `<div class="inv-sum"><div><span class="small">Put in (net)</span><b>${money0(h.put)}</b></div><div><span class="small">Market value</span><b>${money0(m.value)}</b></div><div><span class="small">Gain / loss</span><b class="${real >= 0 ? 'inv-gain' : 'neg'}">${sgn(real)}</b></div></div>
+      <span class="small inv-explain"><b>Market value</b> = shares you hold × the ${fmtDate(m.asOf).slice(0, 5)} closing price. <b>Gain / loss</b> = market value + what you got from sells − what you bought${m.realized ? ` (includes ${sgn(m.realized)} realized)` : ''}. Benchmark at ~${rate}%: ${money0(h.now)} · ${Math.abs(m.value - h.now) < Math.max(5, h.now * 0.005) ? 'you’re about even with it' : `you’re <b class="${h.now <= m.value ? 'inv-gain' : 'neg'}">${h.now <= m.value ? 'ahead' : 'behind'} by ${money0(Math.abs(m.value - h.now))}</b>`}.</span>`
+      : `<div class="inv-sum"><div><span class="small">Put in (net)</span><b>${money0(h.put)}</b></div><div><span class="small">Benchmark value</span><b>${money0(h.now)}</b></div><div><span class="small">Assumed gain</span><b class="${bench >= 0 ? 'inv-gain' : 'bad'}">${sgn(bench)}</b></div></div>
+      <span class="small inv-explain"><b>Put in</b> = your buys minus your sells. <b>Benchmark value</b> = each buy grown at ~${rate}% a year from its date (less sells). <b>Assumed gain</b> = the difference. Tap <b>Sync market data</b> to switch these to your real value and gain.</span>`;
     return `<section class="card" id="inv-track">
-      <div class="head"><h2>Your investments</h2><span class="small">benchmark ~${rate}%/yr</span></div>
-      ${h.buys.length ? `<div class="inv-sum"><div><span class="small">Put in (net)</span><b>${money0(h.put)}</b></div><div><span class="small">Benchmark value</span><b>${money0(h.now)}</b></div><div><span class="small">Assumed gain</span><b class="${gain >= 0 ? 'inv-gain' : 'bad'}">${gain >= 0 ? '+' : '−'}${money(Math.abs(gain))}</b></div></div>
-      <span class="small inv-explain"><b>Put in</b> = your buys minus your sells. <b>Benchmark value</b> = each buy grown at ~${rate}% a year from its date (less sells). <b>Assumed gain</b> = the difference. These change when you add or edit transactions, switch the growth rate, and a little each day. They become your real value and gain once market data syncs.</span>
-      ${h.L && Object.keys(h.L.realized).length ? `<span class="small">Realized from sells: <b class="${h.realized >= 0 ? 'inv-gain' : 'neg'}">${h.realized >= 0 ? '+' : '−'}${money(Math.abs(h.realized))}</b></span>` : ''}` : ''}
-      <div class="inv-bs"><button class="btn-buy" data-txnew="buy">+ Buy</button><button class="btn-sell" data-txnew="sell" ${Object.values(h.L.pos).some((p) => p.shares > 0.0001) ? '' : 'disabled'}>− Sell</button></div>
-      <button class="btn block" data-imkt disabled>Sync market data · coming soon</button>
-      <span class="small" style="margin-top:-4px">${key ? 'Your market data key is saved. Fetching real prices for your tickers arrives in a coming update.' : 'Add a market data API key in <a href="#settings">Settings → Sync</a>. Fetching real prices arrives in a coming update.'}${saved.length ? ` Saved prices: ${saved.map(esc).join(', ')}. A ticker’s prices are deleted once it’s no longer in your transactions.` : ''}</span>
+      <div class="head"><h2>Your investments</h2><span class="small">${m.live ? `${fmtDate(m.asOf).slice(0, 5)} close` : `benchmark ~${rate}%/yr`}</span></div>
+      ${boxes}
+      ${!m.live && m.L && Object.keys(m.L.realized).length ? `<span class="small">Realized from sells: <b class="${m.realized >= 0 ? 'inv-gain' : 'neg'}">${sgn(m.realized)}</b></span>` : ''}
+      <div class="inv-bs"><button class="btn-buy" data-txnew="buy">+ Buy</button><button class="btn-sell" data-txnew="sell" ${Object.values(m.L.pos).some((p) => p.shares > 0.0001) ? '' : 'disabled'}>− Sell</button></div>
+      <button class="btn block" data-imkt ${key && tks.length && !mktBusy ? '' : 'disabled'}>${mktBusy ? 'Syncing…' : 'Sync market data'}</button>
+      <span class="small" id="imkt-note" style="margin-top:-4px">${!key ? 'Add a market data API key in <a href="#settings">Settings → Sync</a> to fetch daily closing prices.' : !tks.length ? 'Log a buy first, then sync to fetch its prices.' : lastSync ? `Last synced ${fmtDate(ymd(lastSync)).slice(0, 5)} ${lastSync.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ${tks.length} ticker${tks.length > 1 ? 's' : ''}${m.missing ? ` · ${m.missing} without prices yet` : ''}. Only ticker symbols are sent.` : `Fetches daily closes for ${tks.map(esc).join(', ')} since your first purchase. Only ticker symbols are sent.`}</span>
       ${h.buys.length ? `<div class="stack" id="inv-recent" style="gap:4px"><div class="between"><h3 style="margin:6px 0 0;font-size:15px">Recent transactions</h3><span class="small">latest ${Math.min(5, h.buys.length)} of ${h.buys.length} · tap to edit</span></div>
       ${invLogHead}${h.buys.slice(0, 5).map((b) => invRow(b, h)).join('')}</tbody></table>
       ${h.buys.length > 5 ? `<button class="btn2 block" data-iall>See all ${h.buys.length} transactions</button>` : ''}</div>` : '<span class="small">Tap Buy to log your first purchase: ticker, date, amount and the price per share you paid.</span>'}
@@ -3526,6 +3531,7 @@
       const after = (c.buys || []).map((b) => (b.id === ex?.id ? { ...b, ...rec } : b)).concat(ex ? [] : [{ id: '_new', ...rec }]);
       const short = after.filter((b) => b.type === 'sell').find((s) => heldOn({ buys: after }, s.ticker, s.date) < -0.0001);
       if (short) return toast(`That would leave your ${short.ticker} sell on ${fmtDate(short.date)} without enough shares`);
+      if (!sell) { rec.priceAuto = false; if (!(rec.price > 0)) { const x = closeOn(c, tk, d); if (x) { rec.price = round2(x.close); rec.priceAuto = true; } } }
       if (ex) Object.assign(ex, rec); else (c.buys = c.buys || []).push({ id: uid(), ...rec });
       pruneInvest(c); save(); close(); toast(ex ? 'Transaction updated' : sell ? 'Sell recorded' : 'Buy recorded'); render(true);
     };
@@ -3548,22 +3554,171 @@
     localStorage.setItem(TK_KEY, JSON.stringify({ at: new Date().toISOString(), prov, list }));
     return list.length;
   }
+  /* Market data: daily closes per ticker, kept in the synced data as c.prices[ticker] = { last, d: { date: close } }
+     (last = the latest close saved). Each sync re-fetches from that day, so a close fetched mid-day is replaced. Only tickers in the register are fetched and kept (see pruneInvest). */
+  const pxDates = (c, tk) => Object.keys(c.prices?.[tk]?.d || {}).sort();
+  // Close on `date`, or the last close before it (weekends, holidays), once the data reaches that date.
+  function closeOn(c, tk, date) {
+    const P = c.prices?.[tk]; if (!P || !P.last || (P.last < date && !(date < todayStr() && P.last >= addDays(date, -3) && ![1, 2, 3, 4, 5].includes(new Date(date + 'T12:00:00').getDay())))) return null;
+    const ds = pxDates(c, tk).filter((d) => d <= date); if (!ds.length) return null;
+    const d = ds[ds.length - 1]; return daysBetween(d, date) <= 7 ? { date: d, close: P.d[d] } : null;
+  }
+  function lastClose(c, tk) { const ds = pxDates(c, tk); return ds.length ? { date: ds[ds.length - 1], close: c.prices[tk].d[ds[ds.length - 1]] } : null; }
+  // Fill a buy's blank price per share from that day's close.
+  function fillPrices(c) {
+    let n = 0;
+    (c.buys || []).forEach((b) => { if (b.type !== 'sell' && !(b.price > 0)) { const x = closeOn(c, b.ticker, b.date); if (x) { b.price = round2(x.close); b.priceAuto = true; n++; } } });
+    return n;
+  }
+  class RateErr extends Error {}
+  async function fetchCloses(prov, key, tk, from, to) {
+    const out = {};
+    if (prov === 'alphavantage') {
+      let j;
+      for (const size of ['full', 'compact']) {
+        j = await (await fetch(`https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol=${encodeURIComponent(tk)}&outputsize=${size}&apikey=${encodeURIComponent(key)}`, { cache: 'no-store' })).json();
+        const info = j.Information || j.Note || '';
+        if (/premium/i.test(info) && size === 'full') continue;
+        if (/per (minute|second)|rate limit/i.test(info)) throw new RateErr(info);
+        if (info || j['Error Message']) throw new Error(j['Error Message'] || info);
+        break;
+      }
+      Object.entries(j['Time Series (Daily)'] || {}).forEach(([d, v]) => { if (d >= from && d <= to) out[d] = Number(v['4. close']); });
+      return out;
+    }
+    const j = await (await fetch(`https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(tk)}&interval=1day&start_date=${from}&end_date=${addDays(to, 1)}&outputsize=5000&order=ASC&apikey=${encodeURIComponent(key)}`, { cache: 'no-store' })).json();
+    if (j.status === 'error') {
+      if (j.code === 429 || /credits|limit/i.test(j.message || '')) throw new RateErr(j.message);
+      if (/no data/i.test(j.message || '')) return out;
+      throw new Error(j.message || 'The request was refused');
+    }
+    (j.values || []).forEach((v) => { const d = String(v.datetime).slice(0, 10); if (d >= from && d <= to) out[d] = Number(v.close); });
+    return out;
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let mktBusy = false;
+  // Fetches what's missing for every ticker in the register: from 7 days before its first transaction the first time,
+  // then only the days since the last sync. Paced for free plans (Twelve Data: 8 calls a minute).
+  async function syncMarket(progress) {
+    const c = invCfg(); const prov = localStorage.getItem(MD_PROV) || 'twelvedata', key = localStorage.getItem(MD_KEY);
+    if (!key) throw new Error('Add a market data API key in Settings → Sync first');
+    const t = todayStr(); const per = prov === 'alphavantage' ? 5 : 8; const calls = [];
+    const tks = [...new Set((c.buys || []).map((b) => b.ticker).filter(Boolean))].sort();
+    c.prices = c.prices || {}; const res = { updated: 0, days: 0, failed: [] };
+    for (const [i, tk] of tks.entries()) {
+      const P = c.prices[tk] || { last: null, d: {} };
+      const first = (c.buys || []).filter((b) => b.ticker === tk).map((b) => b.date).sort()[0];
+      const from = P.last || addDays(first, -7);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        while (calls.length >= per && Date.now() - calls[calls.length - per] < 61e3) {
+          progress?.(`Waiting for the free-plan limit · ${Math.ceil((61e3 - (Date.now() - calls[calls.length - per])) / 1e3)}s`);
+          await sleep(1000);
+        }
+        progress?.(`Fetching ${tk} · ${i + 1} of ${tks.length}`); calls.push(Date.now());
+        try {
+          const got = await fetchCloses(prov, key, tk, from, t);
+          const n = Object.keys(got).filter((d) => !(d in P.d)).length; Object.assign(P.d, got);
+          const ds = Object.keys(P.d).sort(); P.last = ds[ds.length - 1] || null; c.prices[tk] = P;
+          if (n) { res.updated++; res.days += n; }
+          break;
+        } catch (err) {
+          if (err instanceof RateErr && attempt === 0) { calls.length = 0; for (let w = 61; w > 0; w--) { progress?.(`Waiting for the free-plan limit · ${w}s`); await sleep(1000); } continue; }
+          res.failed.push(`${tk}: ${err.message || 'no answer'}`); break;
+        }
+      }
+    }
+    res.filled = fillPrices(c); pruneInvest(c); c.pricesAt = new Date().toISOString(); save();
+    return res;
+  }
+  // Real figures from saved closes: per holding shares, cost (average cost basis), value, gain.
+  function invMarket(c) {
+    const L = invLedger(c); const rows = []; let missing = 0, unpriced = 0, asOf = null;
+    Object.entries(L.pos).forEach(([tk, p]) => {
+      if (p.shares <= 0.0001 && p.cost <= 0.01) return;
+      if (p.shares <= 0.0001) { unpriced++; return; } // only buys with no price per share yet
+      const lc = lastClose(c, tk);
+      if (!lc) missing++; else if (!asOf || lc.date < asOf) asOf = lc.date;
+      rows.push({ tk, shares: p.shares, cost: p.cost, avg: p.cost / p.shares, price: lc?.close ?? null, value: lc ? p.shares * lc.close : null, gain: lc ? p.shares * lc.close - p.cost : null });
+    });
+    rows.sort((a, b) => (b.value ?? b.cost) - (a.value ?? a.cost));
+    const realized = sum(Object.values(L.realized).map((x) => x.gain));
+    const live = rows.length > 0 && !missing;
+    const value = sum(rows.map((r) => r.value ?? r.cost)), cost = sum(rows.map((r) => r.cost));
+    return { rows, live, missing, unpriced, asOf, value, cost, unreal: value - cost, realized, L };
+  }
+  // Return so far, and a yearly rate once there's ~6 months of history (dollar-weighted holding time).
+  function invActual(c, m) {
+    const buys = (c.buys || []).filter((b) => b.type !== 'sell');
+    const put = sum(buys.map((b) => b.amount)); if (!m.live || !put) return null;
+    const days = sum(buys.map((b) => b.amount * Math.max(0, daysBetween(b.date, todayStr())))) / put;
+    const pct = (m.unreal + m.realized) / put * 100;
+    return { pct, days, yearly: days >= 180 ? Math.max(-20, Math.min(30, (Math.pow(1 + pct / 100, 365 / days) - 1) * 100)) : null };
+  }
+  const sgn = (v, f = money) => `${v >= 0 ? '+' : '−'}${f(Math.abs(v))}`;
+  function invMixCard(m) {
+    if (!m.rows.length) return '';
+    const items = m.rows.map((r) => ({ name: r.tk, v: r.value ?? r.cost })).filter((x) => x.v > 0);
+    const total = sum(items.map((x) => x.v)); if (!total) return '';
+    const C = 2 * Math.PI * 60; let off = 0;
+    const arcs = items.map((x, i) => { const len = x.v / total * C; const a = `<circle cx="80" cy="80" r="60" stroke="${PALETTE[i % PALETTE.length]}" stroke-dasharray="${len.toFixed(2)} ${C.toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}"/>`; off += len; return a; }).join('');
+    const pct = (v) => `${(v / total * 100).toFixed(0)}%`;
+    return `<section class="card" id="inv-mix">
+      <div class="head"><h2>Portfolio mix</h2><span class="small">${m.live ? `market value · ${fmtDate(m.asOf).slice(0, 5)} close` : 'by cost · sync for market value'}</span></div>
+      <div class="row" style="gap:16px;align-items:center">
+        <svg viewBox="0 0 160 160" width="140" height="140" role="img" aria-label="${esc('Portfolio split: ' + items.map((x) => `${x.name} ${pct(x.v)}`).join(', '))}" style="flex:none">
+          <g transform="rotate(-90 80 80)" fill="none" stroke-width="26">${arcs}</g>
+          <text x="80" y="78" text-anchor="middle" fill="#fff" font-size="17" font-weight="900">${money0(total)}</text>
+          <text x="80" y="95" text-anchor="middle" fill="#C9D0F0" font-size="10">${m.live ? 'value' : 'cost'}</text>
+        </svg>
+        <ul class="legend">${items.map((x, i) => `<li><span class="sw" style="background:${PALETTE[i % PALETTE.length]}"></span><b style="flex:1">${esc(x.name)}</b><span class="small" style="color:#fff">${money0(x.v)}</span><b style="min-width:34px;text-align:right">${pct(x.v)}</b></li>`).join('')}</ul>
+      </div>
+    </section>`;
+  }
+  function invHoldCard(m) {
+    if (!m.rows.length) return '';
+    const scale = Math.max(...m.rows.map((r) => Math.max(r.cost, r.value ?? 0)));
+    const w = (v) => `${Math.max(0, v / scale * 100).toFixed(1)}%`;
+    const rows = m.rows.map((r) => {
+      const up = (r.gain ?? 0) >= 0;
+      const bar = r.value == null ? `<i class="hb-cost" style="width:${w(r.cost)}"></i>`
+        : up ? `<i class="hb-cost" style="width:${w(r.cost)}"></i><i class="hb-gain" style="width:${w(r.gain)}"></i>` : `<i class="hb-cost" style="width:${w(r.value)}"></i><i class="hb-loss" style="width:${w(-r.gain)}"></i>`;
+      return `<li class="hold-row">
+        <div class="between" style="align-items:baseline;gap:8px"><b style="font-size:15px">${esc(r.tk)}</b><b>${r.value == null ? '—' : money(r.value)}</b></div>
+        <div class="hold-bar" role="img" aria-label="${esc(`${r.tk}: cost ${money(r.cost)}${r.value == null ? '' : `, value ${money(r.value)}, ${up ? 'gain' : 'loss'} ${money(Math.abs(r.gain))}`}`)}">${bar}</div>
+        <div class="between small" style="gap:8px;flex-wrap:wrap"><span>${fmtShares(r.shares)} sh · avg ${money(r.avg)}${r.price != null ? ` · now ${money(r.price)}` : ''}</span>${r.value == null ? '<span>no price yet</span>' : `<b class="${up ? 'inv-gain' : 'neg'}">${sgn(r.gain)} (${sgn(r.gain / r.cost * 100, (v) => v.toFixed(v < 1 ? 2 : 1))}%)</b>`}</div>
+      </li>`;
+    }).join('');
+    return `<section class="card" id="inv-hold">
+      <div class="head"><h2>Holdings · gains &amp; losses</h2><span class="small">${m.live ? `${fmtDate(m.asOf).slice(0, 5)} close` : 'cost only until synced'}</span></div>
+      <div class="row small" style="gap:12px;flex-wrap:wrap"><span class="row" style="gap:5px"><i class="sw hb-cost"></i>Cost</span><span class="row" style="gap:5px"><i class="sw hb-gain"></i>Gain</span><span class="row" style="gap:5px"><i class="sw hb-loss"></i>Loss</span></div>
+      <ul class="hold-list">${rows}</ul>
+      <div class="between" style="border-top:1px solid var(--line);padding-top:8px;font-size:14px"><b>Total</b><span><b>${money(m.value)}</b>${m.live ? ` · <b class="${m.unreal >= 0 ? 'inv-gain' : 'neg'}">${sgn(m.unreal)}</b>` : ''}</span></div>
+      ${Object.keys(m.L.realized).length ? `<span class="small">Realized from sells (not in the bars): <b class="${m.realized >= 0 ? 'inv-gain' : 'neg'}">${sgn(m.realized)}</b></span>` : ''}
+      ${m.unpriced ? `<span class="small">${m.unpriced} ticker${m.unpriced > 1 ? 's' : ''} with buys that have no price per share yet. Sync fills it in from that day’s close.</span>` : ''}
+    </section>`;
+  }
   function invMine(c, rate, monthly) {
-    const h = invHoldings(rate);
-    const g = invGrow(monthly, rate, 15, h.now, h.put);
-    const rows = INV_RATES.map(([k, l, r]) => { const hv = invHoldings(r); return `<tr data-irate="${k}"${k === c.rate ? ' class="on"' : ''}><td>${l}<br><span class="small">~${r}%</span></td>${[5, 10, 15].map((y) => `<td>${money0(invGrow(monthly, r, y, hv.now, hv.put).bal)}</td>`).join('')}</tr>`; }).join('');
+    const h = invHoldings(rate); const m = invMarket(c); const act = invActual(c, m);
+    const now = m.live ? m.value : h.now; // start from the real market value once synced
+    const g = invGrow(monthly, rate, 15, now, h.put);
+    const rows = INV_RATES.map(([k, l, r]) => { const hv = m.live ? { now } : invHoldings(r); return `<tr data-irate="${k}"${k === c.rate ? ' class="on"' : ''}><td>${l}<br><span class="small">~${r}%</span></td>${[5, 10, 15].map((y) => `<td>${money0(invGrow(monthly, r, y, hv.now, h.put).bal)}</td>`).join('')}</tr>`; }).join('');
+    const actRow = !act ? `<td colspan="3" style="text-align:right"><span class="small">Sync market data to compare your real return</span></td>`
+      : act.yearly == null ? `<td colspan="3" style="text-align:right"><span class="small"><b class="${act.pct >= 0 ? 'inv-gain' : 'neg'}">${sgn(act.pct, (v) => v.toFixed(v < 1 ? 2 : 1))}%</b> so far · a yearly rate shows after ~6 months</span></td>`
+      : [5, 10, 15].map((y) => `<td>${money0(invGrow(monthly, act.yearly, y, now, h.put).bal)}</td>`).join('');
     return `${invTracker(rate)}
+      ${invMixCard(m)}
+      ${invHoldCard(m)}
       <section class="card" id="inv-exp">
         <div class="head"><h2>Your expected growth</h2><span class="small">next 15 years · ~${rate}%/yr</span></div>
         ${invSeg(c)}
-        <span class="small">Your ${money0(h.now)} today${monthly ? ` plus ${money0(monthly)}/month from your plan` : ''}.</span>
+        <span class="small">Your ${money0(now)} ${m.live ? 'market value' : 'today'}${monthly ? ` plus ${money0(monthly)}/month from your plan` : ''}.</span>
         ${invChart(g, 15, 'Expected growth of your investments')}
       </section>
       <section class="card" id="inv-yrates">
         <div class="head"><h2>Your growth rates</h2><span class="small">tap a row to use it</span></div>
         <table class="inv-tbl"><tr><th></th><th>5 yrs</th><th>10 yrs</th><th>15 yrs</th></tr>${rows}
-        <tr class="muted"><td>Actual<br><span class="small">market</span></td><td colspan="3" style="text-align:right"><span class="small">Sync market data to compare your real return</span></td></tr></table>
-        <span class="small">Starts from your ${money0(h.now)} benchmark value and adds ${money0(monthly)}/month.</span>
+        <tr class="${act?.yearly != null ? 'actual' : 'muted'}"><td>Actual<br><span class="small">${act?.yearly != null ? `~${act.yearly.toFixed(1)}%/yr` : 'market'}</span></td>${actRow}</tr></table>
+        <span class="small">Starts from your ${money0(now)} ${m.live ? 'market' : 'benchmark'} value and adds ${money0(monthly)}/month.</span>
       </section>`;
   }
   /* When could holding low-rate debt and investing make sense? Pay down every debt that charges more than a
@@ -3692,6 +3847,16 @@
     q('#inv-m').onchange = (e) => { const v = parseMoney(e.target.value); if (!Number.isNaN(v)) { c.monthly = v; save(); render(true); } };
     q('#inv-s').onchange = (e) => { const v = e.target.value.trim() === '' ? 0 : parseMoney(e.target.value); if (!Number.isNaN(v)) { c.start = v; save(); render(true); } };
     q('[data-iall]')?.addEventListener('click', openAllTx);
+    q('[data-imkt]')?.addEventListener('click', async () => {
+      if (mktBusy) return; mktBusy = true;
+      const b = q('[data-imkt]'); b.disabled = true; b.textContent = 'Syncing…';
+      const note = (txt) => { const el = app.querySelector('#imkt-note'); if (el) el.textContent = txt; const bb = app.querySelector('[data-imkt]'); if (bb) bb.textContent = 'Syncing…'; };
+      try {
+        const r = await syncMarket(note);
+        toast(r.failed.length ? `Synced with problems · ${r.failed.join(' · ')}` : `Market data synced${r.days ? ` · ${r.days} new closing price${r.days > 1 ? 's' : ''}` : ' · already up to date'}${r.filled ? ` · ${r.filled} price${r.filled > 1 ? 's' : ''} filled in` : ''}`);
+      } catch (err) { toast(`Couldn’t sync market data: ${err.message || 'check your connection'}`); }
+      finally { mktBusy = false; render(true); }
+    });
     app.querySelectorAll('[data-txnew]').forEach((b) => { b.onclick = () => openTx(b.dataset.txnew); });
     app.querySelectorAll('#inv-recent [data-tx]').forEach((r) => { r.onclick = () => openTx(null, r.dataset.tx); });
   }
