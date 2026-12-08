@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v25'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v26'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -3697,14 +3697,6 @@
     const value = sum(rows.map((r) => r.value ?? r.cost)), cost = sum(rows.map((r) => r.cost));
     return { rows, live, missing, unpriced, asOf, value, cost, unreal: value - cost, realized, L };
   }
-  // Return so far, and a yearly rate once there's ~6 months of history (dollar-weighted holding time).
-  function invActual(c, m) {
-    const buys = (c.buys || []).filter((b) => b.type !== 'sell');
-    const put = sum(buys.map((b) => b.amount)); if (!m.live || !put) return null;
-    const days = sum(buys.map((b) => b.amount * Math.max(0, daysBetween(b.date, todayStr())))) / put;
-    const pct = (m.unreal + m.realized) / put * 100;
-    return { pct, days, yearly: days >= 180 ? Math.max(-20, Math.min(30, (Math.pow(1 + pct / 100, 365 / days) - 1) * 100)) : null };
-  }
   const sgn = (v, f = money) => `${v >= 0 ? '+' : '−'}${f(Math.abs(v))}`;
   function invMixCard(m) {
     if (!m.rows.length) return '';
@@ -3748,29 +3740,89 @@
       ${m.unpriced ? `<span class="small">${m.unpriced} ticker${m.unpriced > 1 ? 's' : ''} with buys that have no price per share yet. Sync fills it in from that day’s close.</span>` : ''}
     </section>`;
   }
-  function invMine(c, rate, monthly) {
-    const h = invHoldings(rate); const m = invMarket(c); const act = invActual(c, m);
-    const now = m.live ? m.value : h.now; // start from the real market value once synced
-    const g = invGrow(monthly, rate, 15, now, h.put);
-    const rows = INV_RATES.map(([k, l, r]) => { const hv = m.live ? { now } : invHoldings(r); return `<tr data-irate="${k}"${k === c.rate ? ' class="on"' : ''}><td>${l}<br><span class="small">~${r}%</span></td>${[5, 10, 15].map((y) => `<td>${money0(invGrow(monthly, r, y, hv.now, h.put).bal)}</td>`).join('')}</tr>`; }).join('');
-    const actRow = !act ? `<td colspan="3" style="text-align:right"><span class="small">Sync market data to compare your real return</span></td>`
-      : act.yearly == null ? `<td colspan="3" style="text-align:right"><span class="small"><b class="${act.pct >= 0 ? 'inv-gain' : 'neg'}">${sgn(act.pct, (v) => v.toFixed(v < 1 ? 2 : 1))}%</b> so far · a yearly rate shows after ~6 months</span></td>`
-      : [5, 10, 15].map((y) => `<td>${money0(invGrow(monthly, act.yearly, y, now, h.put).bal)}</td>`).join('');
+  /* My Performance: net amount invested (buys − sells) vs. what the holdings were worth at each day's close.
+     Range keys: 6m, 1y, 3y, 5y, all. */
+  const PERF_R = [['6m', '6 months', 6], ['1y', '1 year', 12], ['3y', '3 years', 36], ['5y', '5 years', 60], ['all', 'All', 0]];
+  function invPerfSeries(c) {
+    const buys = [...(c.buys || [])].sort((x, y) => x.date.localeCompare(y.date));
+    if (!buys.length) return null;
+    const t = todayStr(), first = buys[0].date;
+    const tks = [...new Set(buys.map((b) => b.ticker))];
+    const pd = Object.fromEntries(tks.map((tk) => [tk, pxDates(c, tk)]));
+    const days = [...new Set([first, ...tks.flatMap((tk) => pd[tk]), t])].filter((d) => d >= first && d <= t).sort();
+    const out = []; const sh = {}, cost = {}, last = {}, idx = Object.fromEntries(tks.map((tk) => [tk, 0])); let put = 0, i = 0;
+    for (const d of days) {
+      while (i < buys.length && buys[i].date <= d) {
+        const b = buys[i++]; const s0 = sh[b.ticker] || 0;
+        if (b.type === 'sell') { const avg = s0 > 0 ? (cost[b.ticker] || 0) / s0 : 0; const n = Math.min(txShares(b), s0); sh[b.ticker] = s0 - n; cost[b.ticker] = (cost[b.ticker] || 0) - avg * n; put -= b.amount; }
+        else { sh[b.ticker] = s0 + txShares(b); cost[b.ticker] = (cost[b.ticker] || 0) + b.amount; put += b.amount; }
+      }
+      let val = 0;
+      for (const tk of tks) {
+        const ds = pd[tk]; while (idx[tk] < ds.length && ds[idx[tk]] <= d) last[tk] = c.prices[tk].d[ds[idx[tk]++]];
+        if ((sh[tk] || 0) <= 0.0001) { if ((cost[tk] || 0) > 0.01) val += cost[tk]; continue; } // buys with no price per share yet: at cost
+        val += last[tk] != null ? sh[tk] * last[tk] : cost[tk] || 0;
+      }
+      out.push({ d, put: round2(put), val: round2(val) });
+    }
+    return { pts: out, priced: tks.every((tk) => pd[tk].length) };
+  }
+  function invPerfCard(c) {
+    const S = invPerfSeries(c);
+    const head = `<div class="head"><h2>My Performance</h2><span class="small">invested vs. value</span></div>`;
+    if (!S) return `<section class="card" id="inv-perf">${head}<span class="small">Log a buy to start tracking how your investments do against what you put in.</span></section>`;
+    const key = PERF_R.some((r) => r[0] === c.perfRange) ? c.perfRange : 'all';
+    const R = PERF_R.find((r) => r[0] === key), mo = R[2];
+    const t = todayStr(), from = mo ? addMonths(t, -mo) : S.pts[0].d;
+    let pts = S.pts.filter((q) => q.d >= from);
+    const before = S.pts.filter((q) => q.d < from).pop();
+    if (before && (!pts.length || pts[0].d > from)) pts = [{ ...before, d: from }, ...pts];
+    const seg = `<div class="segbox inv-seg perf-seg" role="group" aria-label="Time range">${PERF_R.map(([k, l]) => `<button type="button" aria-pressed="${k === key}" data-perf="${k}">${l}</button>`).join('')}</div>`;
+    if (!S.priced) return `<section class="card" id="inv-perf">${head}${seg}<span class="small">Tap <b>Sync market data</b> above to fetch daily closing prices. This chart then shows what your holdings were worth each day against what you put in.</span></section>`;
+    const end = pts[pts.length - 1], start = pts[0];
+    const gain = end.val - end.put, chg = gain - (start.val - start.put);
+    const pct = end.put > 0 ? gain / end.put * 100 : 0;
+    const W = 330, H = 150, L = 10, T = 10;
+    const P = pts.length < 2 ? [start, { ...start, d: addDays(start.d, 1) }] : pts;
+    const x0 = new Date(P[0].d + 'T12:00:00'), span = Math.max(1, new Date(P[P.length - 1].d + 'T12:00:00') - x0);
+    const vs = P.flatMap((q) => [q.put, q.val]); let lo = Math.min(...vs), hi = Math.max(...vs); const pad = Math.max(1, (hi - lo) * 0.08); lo = Math.max(0, lo - pad); hi += pad;
+    const X = (d) => (L + (new Date(d + 'T12:00:00') - x0) / span * (W - L)).toFixed(1), Y = (v) => (T + H - (v - lo) / (hi - lo) * H).toFixed(1);
+    // invested is a step line: flat until the next buy or sell
+    const steps = (arr) => arr.map((q, i) => `L${X(q.d)},${Y(q.put)}${i < arr.length - 1 ? ` L${X(arr[i + 1].d)},${Y(q.put)}` : ''}`).join(' ');
+    const putPath = 'M' + steps(P).slice(1);
+    const valPath = P.map((q, i) => `${i ? 'L' : 'M'}${X(q.d)},${Y(q.val)}`).join(' ');
+    const rev = [...P].reverse();
+    const putBack = rev.map((q, i) => `L${X(q.d)},${Y(i ? q.put : q.put)}${i < rev.length - 1 ? ` L${X(q.d)},${Y(rev[i + 1].put)}` : ''}`).join(' ');
+    const between = `${valPath} ${putBack} Z`;
+    const above = `M${L},0 ${steps(P)} L${W},0 Z`; // region above the invested line
+    const id = 'pf' + key;
+    const ax = (v) => (v >= 1e4 ? `$${(v / 1e3).toFixed(0)}k` : v >= 1e3 ? `$${(v / 1e3).toFixed(1)}k` : money0(v));
+    const dl = (d) => fmtDate(d).replace(/\/\d\d(\d\d)$/, '/$1');
+    return `<section class="card" id="inv-perf">
+      ${head}
+      ${seg}
+      <div class="inv-sum"><div><span class="small">Invested</span><b>${money0(end.put)}</b></div><div><span class="small">Value</span><b>${money0(end.val)}</b></div><div><span class="small">Gain / loss</span><b class="${gain >= 0 ? 'inv-gain' : 'neg'}">${sgn(gain, money0)}</b><span class="small">${sgn(pct, (v) => v.toFixed(1))}%</span></div></div>
+      <svg viewBox="0 0 340 188" width="100%" role="img" aria-label="${esc(`From ${fmtDate(start.d)} to ${fmtDate(end.d)}: invested ${money0(end.put)}, value ${money0(end.val)}, ${gain >= 0 ? 'gain' : 'loss'} ${money0(Math.abs(gain))}`)}">
+        <defs><clipPath id="${id}a"><path d="${above}"/></clipPath>
+          <mask id="${id}m"><rect x="0" y="0" width="340" height="170" fill="#fff"/><path d="${above}" fill="#000"/></mask></defs>
+        <g stroke="rgba(255,255,255,.12)"><line x1="${L}" y1="${T}" x2="${W}" y2="${T}"/><line x1="${L}" y1="${T + H / 2}" x2="${W}" y2="${T + H / 2}"/><line x1="${L}" y1="${T + H}" x2="${W}" y2="${T + H}"/></g>
+        <path d="${between}" fill="#4CC38A" fill-opacity=".5" clip-path="url(#${id}a)"/>
+        <path d="${between}" fill="#FF8A8A" fill-opacity=".5" mask="url(#${id}m)"/>
+        <path d="${putPath}" fill="none" stroke="#8FA8FF" stroke-width="2" stroke-dasharray="5 3"/>
+        <path d="${valPath}" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+        <g fill="#C9D0F0" font-size="9.5"><text x="${L + 2}" y="${T + 11}">${ax(hi)}</text><text x="${L + 2}" y="${T + H / 2 + 11}">${ax((hi + lo) / 2)}</text></g>
+        <g fill="#C9D0F0" font-size="10"><text x="${L}" y="${T + H + 18}">${dl(start.d)}</text><text x="${(L + W) / 2}" y="${T + H + 18}" text-anchor="middle">${dl(P[Math.floor(P.length / 2)].d)}</text><text x="${W}" y="${T + H + 18}" text-anchor="end">${end.d === t ? 'Today' : dl(end.d)}</text></g>
+      </svg>
+      <div class="row small" style="gap:12px;flex-wrap:wrap"><span class="row" style="gap:5px"><span style="width:14px;border-top:2px dashed #8FA8FF"></span>Invested</span><span class="row" style="gap:5px"><span style="width:14px;border-top:2px solid #fff"></span>Value</span><span class="row" style="gap:5px"><i class="sw" style="background:rgba(76,195,138,.7)"></i>Gain</span><span class="row" style="gap:5px"><i class="sw" style="background:rgba(255,138,138,.7)"></i>Loss</span></div>
+      <span class="small">${mo && S.pts[0].d < from ? `Over the last ${R[1].toLowerCase()}, your gain/loss changed by <b class="${chg >= 0 ? 'inv-gain' : 'neg'}">${sgn(chg, money0)}</b>. ` : `Since your first buy on ${fmtDate(S.pts[0].d)}. `}Value uses each day’s closing price. Invested = buys − sells.</span>
+    </section>`;
+  }
+  function invMine(c, rate) {
+    const m = invMarket(c);
     return `${invTracker(rate)}
+      ${invPerfCard(c)}
       ${invMixCard(m)}
-      ${invHoldCard(m)}
-      <section class="card" id="inv-exp">
-        <div class="head"><h2>Your expected growth</h2><span class="small">next 15 years · ~${rate}%/yr</span></div>
-        ${invSeg(c)}
-        <span class="small">Your ${money0(now)} ${m.live ? 'market value' : 'today'}${monthly ? ` plus ${money0(monthly)}/month from your plan` : ''}.</span>
-        ${invChart(g, 15, 'Expected growth of your investments')}
-      </section>
-      <section class="card" id="inv-yrates">
-        <div class="head"><h2>Your growth rates</h2><span class="small">tap a row to use it</span></div>
-        <table class="inv-tbl"><tr><th></th><th>5 yrs</th><th>10 yrs</th><th>15 yrs</th></tr>${rows}
-        <tr class="${act?.yearly != null ? 'actual' : 'muted'}"><td>Actual<br><span class="small">${act?.yearly != null ? `~${act.yearly.toFixed(1)}%/yr` : 'market'}</span></td>${actRow}</tr></table>
-        <span class="small">Starts from your ${money0(now)} ${m.live ? 'market' : 'benchmark'} value and adds ${money0(monthly)}/month.</span>
-      </section>`;
+      ${invHoldCard(m)}`;
   }
   /* When could holding low-rate debt and investing make sense? Pay down every debt that charges more than a
      conservative return (minimums only on the rest), then compare "hold & invest" with "pay it off first". */
@@ -3851,7 +3903,7 @@
       ${backupBanner()}
       ${subnav('invest', INV_TABS)}
       ${paneOpen('invest', INV_TABS, 'mine')}
-      ${invMine(c, rate, monthly)}
+      ${invMine(c, rate)}
       </div>
       ${paneOpen('invest', INV_TABS, 'plan')}
       <section class="card" id="inv-in">
@@ -3898,6 +3950,7 @@
     q('#inv-m').onchange = (e) => { const v = parseMoney(e.target.value); if (!Number.isNaN(v)) { c.monthly = v; save(); render(true); } };
     q('#inv-s').onchange = (e) => { const v = e.target.value.trim() === '' ? 0 : parseMoney(e.target.value); if (!Number.isNaN(v)) { c.start = v; save(); render(true); } };
     bindInvCharts(app);
+    app.querySelectorAll('[data-perf]').forEach((b) => { b.onclick = () => { c.perfRange = b.dataset.perf; save(); render(true); }; });
     q('[data-iall]')?.addEventListener('click', openAllTx);
     q('[data-imkt]')?.addEventListener('click', async () => {
       if (mktBusy) return; mktBusy = true;

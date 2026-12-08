@@ -2,6 +2,121 @@
    highlights = [title, one-line summary]; body = the full breakdown (trusted, written with the release). */
 window.WHATS_NEW = [
   {
+    id: '2026-12-08',
+    date: '2026-12-08',
+    versions: 'Versions 16–26',
+    intro: 'A new Invest tab with live prices, smarter promo payoffs, and an app that updates itself.',
+    highlights: [
+      ['New Invest tab', 'Log buys and sells, and plan what your money could grow to'],
+      ['Real prices for your investments', 'Sync market data, then see your value, gains and losses'],
+      ['My Performance chart', 'What you put in vs. what it’s worth, over 6 months to all time'],
+      ['Promo balances paid 60 days early', 'Includes the regular balance on the same card'],
+      ['Try sample data', 'Explore every feature without touching your own numbers'],
+      ['Easier to stay up to date', 'Updates load on their own, and Settings shows the version'],
+    ],
+    body: (img) => `
+      <section class="card wn-sec">
+        <div class="wn-num">1</div>
+        <h2>A new Invest tab</h2>
+        <p>There’s a new <b>Invest</b> button at the bottom of the screen, between Payments and Settings. It has two tabs: <b>Your investments</b> for what you’ve actually bought, and <b>Build a plan</b> for what investing each month could grow to.</p>
+        ${img('nav.jpg', 'Bottom menu: Home, Inputs, Forecast, Payments, Invest, Settings', 'The Invest button in the bottom menu')}
+        <h3>Log a buy or a sell</h3>
+        <ol class="wn-steps">
+          <li>Go to <span class="wn-where">Invest → Your investments</span>.</li>
+          <li>Tap the green <b>+ Buy</b> button, or the red <b>− Sell</b> button.</li>
+          <li>Type a ticker like TSLA, or part of a company name. Pick it from the list.</li>
+          <li>Enter the date and the amount. You can leave the price per share blank; the app fills it in from that day’s closing price when you sync.</li>
+          <li>Tap <b>Record buy</b>. To fix or remove one later, tap it in the list.</li>
+        </ol>
+        ${img('buy-sheet.jpg', 'Buy screen with a ticker search showing matching companies', 'Search by ticker or company name')}
+        <p>The app won’t let you sell more shares than you owned on that date.</p>
+      </section>
+      <section class="card wn-sec">
+        <div class="wn-num">2</div>
+        <h2>Real prices for your investments</h2>
+        <p>The app can now look up each day’s closing price for the stocks and funds you own. It needs a free key from a market data service. We recommend Twelve Data.</p>
+        <h3>Set it up once</h3>
+        <ol class="wn-steps">
+          <li>Get a free API key at twelvedata.com.</li>
+          <li>Go to <span class="wn-where">Settings → Sync</span>, paste it into <b>Market data API key</b>, then tap <b>Test key</b> and <b>Save key</b>.</li>
+          <li>Optional: tap <b>Download</b> to get the ticker list used for search.</li>
+        </ol>
+        ${img('market-key.jpg', 'Market data API key card in Settings', 'The key stays on this device only')}
+        <h3>Then sync</h3>
+        <p>On <span class="wn-where">Invest → Your investments</span>, tap <b>Sync market data</b>. The boxes at the top switch to what you put in, what it’s worth now, and your gain or loss. Each purchase shows what it’s worth today.</p>
+        ${img('investments.jpg', 'Your investments card showing put in, market value and gain', 'Your real value after a sync')}
+        <h3>Two new charts</h3>
+        <ol class="wn-steps">
+          <li><b>Portfolio mix</b> shows how your money is split across what you own.</li>
+          <li><b>Holdings · gains &amp; losses</b> shows each one’s shares, average cost, today’s price, and how much it’s up (green) or down (red).</li>
+        </ol>
+        ${img('mix-holdings.jpg', 'Portfolio mix donut chart and holdings bars with gains and losses', 'Portfolio mix and gains &amp; losses')}
+        <p>Only ticker symbols are sent to the price service, never your amounts or debts. Free plans allow about 8 lookups a minute; if you own more than that, the app waits and shows a countdown.</p>
+      </section>
+      <section class="card wn-sec">
+        <div class="wn-num">3</div>
+        <h2>My Performance</h2>
+        <p>This chart compares two lines. The <b>blue dashed</b> line is how much you’ve put in. The <b>white</b> line is what it was worth each day. The space between them turns <b>green</b> when you’re ahead and <b>red</b> when you’re behind.</p>
+        <p><span class="wn-where">Invest → Your investments</span>, below your purchases. Tap <b>6 months</b>, <b>1 year</b>, <b>3 years</b>, <b>5 years</b> or <b>All</b> to change the time range.</p>
+        ${img('performance.jpg', 'My Performance chart with invested and value lines and the gap filled in green', 'Invested vs. value over time')}
+      </section>
+      <section class="card wn-sec">
+        <div class="wn-num">4</div>
+        <h2>Build a plan</h2>
+        <p><span class="wn-where">Invest → Build a plan</span> helps you see what investing each month could become.</p>
+        <ol class="wn-steps">
+          <li>Enter how much to invest each month, or tap <b>Use</b> to fill in what you typically have left over.</li>
+          <li>Pick a growth rate: Conservative (5%), Moderate (8%), Aggressive (11%), or type your own with Custom.</li>
+          <li>On <b>Estimated growth</b>, drag the dashed line left or right. The markers show your total and how much you put in, at any month over the next 15 years.</li>
+        </ol>
+        ${img('plan-chart.jpg', 'Estimated growth chart with the line dragged to year 10 and markers for total and invested', 'Drag the line to see any point in time')}
+        <p>Further down, <b>When to consider investing</b> shows the month it could make sense to start investing instead of paying extra on low-rate debt. <b>This month: pay down or invest?</b> compares the two for your highest-rate card.</p>
+      </section>
+      <section class="card wn-sec">
+        <div class="wn-num">5</div>
+        <h2>Deferred-interest promos are paid off 60 days early</h2>
+        <p>With a deferred-interest promo (like many CareCredit plans), any balance left on the end date means you’re charged all the interest since the start. The suggested paydowns now aim to clear each one <b>60 days before</b> it ends, as a safety buffer. They spread it evenly over the months left, with no big catch-up payments.</p>
+        <h3>The regular balance comes first</h3>
+        <p>Card companies put extra payments toward the regular balance before the promo. So the regular balance on the same card is added to the promo that ends soonest. Each later promo is paid off on its own schedule.</p>
+        <p>The <b>Deferred Interest Deadlines</b> card on <span class="wn-where">Home</span> shows the math. For example: “Vet visit $600 + regular balance $114 = $714 to clear by 11/09”.</p>
+        ${img('deferred.jpg', 'Deferred Interest Deadlines card showing a promo plus the regular balance and a monthly amount', 'Each promo, what it needs per month, and whether it’s on track')}
+        <p>On <span class="wn-where">Forecast → Suggested paydown</span>, promo deadlines are funded first, then the highest interest rate.</p>
+        ${img('paydown.jpg', 'Suggested paydown with a promo deadline payment listed first', 'The promo payment comes first')}
+        <p>True 0% promos (like a balance transfer) aren’t rushed. Nothing is charged back when they end, so they’re paid in normal order.</p>
+      </section>
+      <section class="card wn-sec">
+        <div class="wn-num">6</div>
+        <h2>Try sample data</h2>
+        <p>Want to see every feature in action? <span class="wn-where">Settings → Sync → Try sample data</span> fills the app with made-up debts, bills, investments and two months of history.</p>
+        <ol class="wn-steps">
+          <li>Your real data is backed up first, and sync is paused, so your other devices keep your real numbers.</li>
+          <li>A gold banner reminds you it’s sample data.</li>
+          <li>Tap <b>Restore my data</b> on the banner to put everything back.</li>
+        </ol>
+        ${img('sample.jpg', 'Try sample data card with a Load sample data button', 'Load sample data from Settings → Sync')}
+      </section>
+      <section class="card wn-sec">
+        <div class="wn-num">7</div>
+        <h2>Easier to stay up to date</h2>
+        <ol class="wn-steps">
+          <li>The app checks for updates whenever you open it or switch back to it, and loads them automatically.</li>
+          <li><span class="wn-where">Settings</span> shows which version you have, under the Settings title.</li>
+          <li>This <b>What’s new</b> tab in Settings lists every update, newest first.</li>
+        </ol>
+        ${img('version.jpg', 'Settings header with the app version and the What’s new tab', 'The version number and the What’s new tab')}
+        <p>Also: the “What’s waiting for you” card is gone from Home. The same growth estimate lives on the Invest tab.</p>
+      </section>
+      <section class="card wn-sec">
+        <h2>Worth doing this week</h2>
+        <ol class="wn-steps">
+          <li>Get a free Twelve Data key, save it in Settings → Sync, and tap <b>Sync market data</b> on the Invest tab.</li>
+          <li>Check the Deferred Interest Deadlines card on Home. Make sure each promo’s balance and end date match your latest statement.</li>
+          <li>Log any other investments you own, so the charts show your whole portfolio.</li>
+        </ol>
+        <span class="small">Names, amounts and dates in these pictures are sample data.</span>
+      </section>`,
+  },
+  {
     id: '2026-12-07',
     date: '2026-12-07',
     versions: 'Versions 14–15',
