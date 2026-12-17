@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v34'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v35'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -276,7 +276,8 @@
   const startingDebt = () => round2(sum(state.debts.map((d) => d.balance)));
   const isOpen = (d, at = todayStr()) => !(d.paidOff && d.paidOff <= at) && debtBalanceAt(d, at) > 0.004;
 
-  /* Schedules for recurring Inputs items. rep = { every: 'monthly'|'biweekly'|'weekly', mode: 'weekday'|'dom'
+  /* Schedules for recurring Inputs items. rep = { every: 'monthly'|'biweekly'|'weekly'|'annual' (yearly on the start
+     date's month and day), mode: 'weekday'|'dom'
      (every 2 weeks only), day (monthly day of month), weekday (0 = Monday), d1, d2 (twice-a-month days), start } */
   const DOW = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
   const dowOf = (s) => (new Date(s + 'T00:00:00').getDay() + 6) % 7;
@@ -293,7 +294,13 @@
     if (!isRec(c) || !r || !validDate(r.start)) return [];
     const lo = from < addDaysU(r.start, -1) ? addDaysU(r.start, -1) : from; // exclusive lower bound
     const out = [];
-    if (byWeekday(r)) {
+    if (r.every === 'annual') {
+      const md = r.start.slice(5);
+      for (let y = Number(addDaysU(lo, 1).slice(0, 4)); y <= Number(to.slice(0, 4)); y++) {
+        const k = `${y}-${md.slice(0, 2)}`, d = dayIn(k, Number(md.slice(3)));
+        if (d > lo && d <= to) out.push(d);
+      }
+    } else if (byWeekday(r)) {
       const step = r.every === 'weekly' ? 7 : 14;
       let d = alignTo(r.start, r.weekday);
       if (d <= lo) d = addDaysU(d, Math.floor(daysBetween(d, lo) / step) * step);
@@ -310,13 +317,14 @@
   function perMonth(c) {
     if (!isRec(c) || !c.rep) return 0;
     const r = c.rep;
-    const k = r.every === 'monthly' ? 1 : r.every === 'weekly' ? 52 / 12 : r.mode === 'dom' ? 2 : 26 / 12;
+    const k = r.every === 'annual' ? 1 / 12 : r.every === 'monthly' ? 1 : r.every === 'weekly' ? 52 / 12 : r.mode === 'dom' ? 2 : 26 / 12;
     return round2((c.amount || 0) * k);
   }
   function scheduleText(c) {
     const r = c.rep;
     if (!r) return '';
     const dom = (n) => (n >= 31 ? 'last day' : ordinal(n));
+    if (r.every === 'annual' && validDate(r.start)) return `Yearly on ${MONTHS[Number(r.start.slice(5, 7)) - 1]} ${Number(r.start.slice(8))}`;
     if (r.every === 'monthly') return `Monthly on the ${dom(r.day)}`;
     if (r.every === 'weekly') return `Weekly · ${DOW[r.weekday].slice(0, 3)}`;
     if (r.mode === 'dom') return `Twice a month · ${dom(r.d1)} & ${dom(r.d2)}`;
@@ -554,7 +562,7 @@
   const tabOf = (key, items) => (items.some(([id]) => id === subTab[key]) ? subTab[key] : items[0][0]);
   const subnav = (key, items) => `<nav class="subnav" aria-label="Sections" data-tabkey="${key}"><div class="subnav-in" role="tablist">${items.map(([id, label]) => `<button type="button" role="tab" data-tab="${id}" aria-selected="${tabOf(key, items) === id}">${label}</button>`).join('')}</div></nav>`;
   const paneOpen = (key, items, id) => `<div class="tabpane" role="tabpanel" data-pane="${id}"${tabOf(key, items) === id ? '' : ' hidden'}>`;
-  const SET_TABS = [['debts', 'Debts'], ['categories', 'Categories'], ['sync', 'Sync'], ['whatsnew', 'What’s new']];
+  const SET_TABS = [['debts', 'Debts'], ['categories', 'Categories'], ['sync', 'Sync'], ['exports', 'Exports'], ['whatsnew', 'What’s new']];
   const INP_TABS = [['recurring', 'Recurring'], ['onetime', 'One-time'], ['addnew', 'Add new']];
   const FC_TABS = [['cashfc', 'Forecast'], ['avail', 'Sugg. paydown'], ['upcoming', 'Upcoming activity']];
   function bindSubnav() {
@@ -909,9 +917,10 @@
       let body;
       if (f.every === 'monthly') body = `<div class="grid2" style="gap:8px">${dom('day', 'Day of month')}${date('start', 'Starts on')}</div><span class="small" style="font-size:11px">Months without that day (e.g. 31st) use the last day.</span>`;
       else if (f.every === 'weekly') body = `<span class="f">Day of week</span>${wd}${date('start', 'Starts on')}`;
+      else if (f.every === 'annual') body = `${date('start', 'Date each year')}<span class="small" style="font-size:11px">${validDate(f.start) ? `Posts every year on ${MONTHS_LONG[Number(f.start.slice(5, 7)) - 1]} ${Number(f.start.slice(8))}, starting ${fmtDate(f.start)}.` : 'Pick the first date it’s due.'} Counted as 1/12 of the amount per month in averages.</span>`;
       else if (f.mode === 'weekday') body = `${seg('mode', [['weekday', 'Day of week'], ['dom', 'Days of month']])}${wd}${date('start', 'First payday')}<span class="small" style="font-size:11px">Every other ${DOW[f.weekday]} from the first payday.</span>`;
       else body = `${seg('mode', [['weekday', 'Day of week'], ['dom', 'Days of month']])}<div class="grid2" style="gap:8px">${dom('d1', '1st day')}${dom('d2', '2nd day')}</div>${date('start', 'Starts on')}<span class="small" style="font-size:11px">Twice a month on these days. Use 31 for the last day of the month.</span>`;
-      rep = `<div class="rep-panel"><span class="f">Repeats</span>${seg('every', [['monthly', 'Monthly'], ['biweekly', 'Every 2 weeks'], ['weekly', 'Weekly']])}${body}</div>`;
+      rep = `<div class="rep-panel"><span class="f">Repeats</span>${seg('every', [['annual', 'Annual'], ['monthly', 'Monthly'], ['biweekly', 'Every 2 weeks'], ['weekly', 'Weekly']])}${body}</div>`;
     }
     const showAmt = rec || posting;
     return `
@@ -932,6 +941,7 @@
     // A weekday schedule keeps its start date on the chosen weekday.
     root.querySelector('[data-f="start"]')?.addEventListener('change', (ev) => {
       if (validDate(ev.target.value) && byWeekday(f)) { f.weekday = dowOf(ev.target.value); rerender(); }
+      else if (validDate(ev.target.value) && f.every === 'annual') { f.start = ev.target.value; rerender(); }
     });
     root.querySelectorAll('[data-set]').forEach((b) => b.onclick = () => {
       const [k, v] = b.dataset.set.split(':');
@@ -962,6 +972,7 @@
     const dayOk = (v) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 31 ? n : null; };
     const rep = { every: f.every, mode: f.mode, day: null, weekday: Number(f.weekday), d1: null, d2: null, start: f.start };
     if (f.every === 'monthly') { rep.day = dayOk(f.day); if (!rep.day) return { error: `${label}: day of month must be 1–31` }; }
+    else if (f.every === 'annual') { /* yearly on the start date */ }
     else if (f.every === 'biweekly' && f.mode === 'dom') {
       rep.d1 = dayOk(f.d1); rep.d2 = dayOk(f.d2);
       if (!rep.d1 || !rep.d2) return { error: `${label}: both days of month must be 1–31` };
@@ -1541,9 +1552,128 @@
         <span class="small" id="persist-note"></span>
       </section>
       </div>
+      ${paneOpen('settings', SET_TABS, 'exports')}
+      ${exportsView()}
+      </div>
       ${paneOpen('settings', SET_TABS, 'whatsnew')}
       ${whatsNewCards()}
       </div>`;
+  }
+
+  /* ---------- CSV exports (Settings → Exports) ----------
+     Each table is built on demand from what the app already shows. Numbers are plain (no $ or commas) so
+     spreadsheets can add them up; dates are mm/dd/yyyy. Nothing private beyond the table itself is included
+     (no sync or market data keys). */
+  const csvNum = (v, dp = 2) => (v == null || !Number.isFinite(Number(v)) ? '' : Number(v).toFixed(dp));
+  const csvCell = (v) => { const x = v == null ? '' : String(v); return /[",\n\r]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+  const toCsv = (rows) => '\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  const EXPORTS = [
+    { id: 'inv-transactions', group: 'Investments', name: 'Transactions', desc: 'Every buy and sell: shares, price, amount and realized gain on sells.', rows() {
+      const c = invCfg(), L = invLedger(c);
+      const bs = [...(c.buys || [])].sort((a, b) => a.date.localeCompare(b.date));
+      return [['Date', 'Type', 'Ticker', 'Shares', 'Price per share', 'Amount', 'Realized gain/loss', 'Note'],
+        ...bs.map((b) => [fmtDate(b.date), b.type === 'sell' ? 'Sell' : 'Buy', b.ticker, csvNum(txShares(b), 6), csvNum(b.price, 4), csvNum(b.amount), b.type === 'sell' ? csvNum(L.realized[b.id]?.gain) : '', b.note || ''])];
+    } },
+    { id: 'inv-closes', group: 'Investments', name: 'Daily closing prices', desc: 'Saved market closes, one column per ticker (from Sync market data).', rows() {
+      const pr = invCfg().prices || {}, tks = Object.keys(pr).sort();
+      const days = [...new Set(tks.flatMap((tk) => Object.keys(pr[tk].d || {})))].sort();
+      return [['Date', ...tks], ...days.map((d) => [fmtDate(d), ...tks.map((tk) => csvNum(pr[tk].d?.[d], 4))])];
+    } },
+    { id: 'inv-holdings', group: 'Investments', name: 'Holdings', desc: 'What you own now: shares, cost, last close, value and gain/loss per ticker.', rows() {
+      const c = invCfg(), m = invMarket(c), total = m.value || 1;
+      const real = {}; (c.buys || []).forEach((b) => { const r = m.L.realized[b.id]; if (r) real[b.ticker] = (real[b.ticker] || 0) + r.gain; });
+      return [['Ticker', 'Shares', 'Avg cost per share', 'Cost', 'Last close', 'Close date', 'Market value', 'Unrealized gain/loss', 'Unrealized %', '% of portfolio', 'Realized gain/loss'],
+        ...m.rows.map((r) => { const lc = lastClose(c, r.tk); return [r.tk, csvNum(r.shares, 6), csvNum(r.avg, 4), csvNum(r.cost), csvNum(r.price, 4), lc ? fmtDate(lc.date) : '', csvNum(r.value), csvNum(r.gain), r.gain != null && r.cost ? csvNum(r.gain / r.cost * 100) : '', csvNum((r.value ?? r.cost) / total * 100), csvNum(real[r.tk] || 0)]; })];
+    } },
+    { id: 'inv-performance', group: 'Investments', name: 'Performance history', desc: 'Daily amount invested vs. market value (the My Performance chart).', rows() {
+      const ps = invPerfSeries(invCfg());
+      return [['Date', 'Invested', 'Market value', 'Gain/loss'], ...(ps?.pts || []).map((x) => [fmtDate(x.d), csvNum(x.put), csvNum(x.val), csvNum(x.val - x.put)])];
+    } },
+    { id: 'debts', group: 'Debts & activity', name: 'Debts', desc: 'Each debt: APR, balance today, minimum, due day, promos and expected payoff month.', rows() {
+      const t = todayStr(), sf = sweepForecast(), off = {};
+      (sf?.months || []).forEach((m) => (m.off || []).forEach((id) => { off[id] ||= m.date; }));
+      const pr = (d) => promosOf(d).map((q) => `${q.label || 'Promo'}: ${q.kind === 'install' ? `installments ${money(q.pay)}/mo × ${q.n} @ ${q.apr}%` : q.kind === 'zero' ? 'true 0%' : 'deferred'} ${money0(q.bal)}, ends ${fmtDate(q.end)}`).join('; ');
+      return [['Debt', 'APR %', 'Balance as of', 'As-of date', 'Owed today', 'Minimum', 'Min. rule', 'Due day', 'Auto-pay', 'Last in line', 'Promos', 'Paid off on', 'Expected payoff'],
+        ...state.debts.map((d) => [d.name, csvNum(d.apr), csvNum(d.balance), fmtDate(d.asOf), csvNum(debtBalanceAt(d, t)), csvNum(debtMin(d)), minRuleText(d), d.dueDay || '', d.autoPay ? 'Yes' : 'No', d.lastInLine ? 'Yes' : 'No', pr(d), d.paidOff ? fmtDate(d.paidOff) : '', isOpen(d, t) && off[d.id] ? monthLabel(monthKey(off[d.id]), true) : ''])];
+    } },
+    { id: 'activity', group: 'Debts & activity', name: 'All activity', desc: 'Every payment, income and expense posting (as in All activity), newest first.', rows() {
+      const t = todayStr();
+      return [['Date', 'Type', 'Item / debt', 'Category', 'Amount', 'Description', 'Auto-pay', 'Scheduled'],
+        ...[...state.entries].sort(byNewest).map((e) => [fmtDate(e.date), e.type === 'payment' ? 'Payment' : e.type === 'income' ? 'Income' : 'Expense', e.type === 'payment' ? debtName(e.debtId) : e.categoryId ? catName(e.categoryId) : (e.name || 'One-time'),
+          e.type === 'payment' ? 'Debt payment' : groupName(e.categoryId ? catById(e.categoryId)?.groupId : e.groupId), csvNum(e.type === 'income' ? e.amount : -e.amount), e.description || '', e.auto ? 'Yes' : '', e.date > t ? 'Yes' : ''])];
+    } },
+    { id: 'recurring', group: 'Cash flow & plan', name: 'Recurring inputs', desc: 'Recurring income and bills with their schedule, monthly equivalent and next date.', rows() {
+      const recs = state.categories.filter(isRec).sort((a, b) => (a.type === b.type ? 0 : a.type === 'income' ? -1 : 1) || groupName(a.groupId).localeCompare(groupName(b.groupId)) || a.name.localeCompare(b.name));
+      return [['Category', 'Item', 'Type', 'Amount', 'Schedule', 'Per month', 'Next date', 'In forecast', 'Description'],
+        ...recs.map((c) => { const nx = nextOcc(c); return [groupName(c.groupId), c.name, c.type === 'income' ? 'Income' : 'Expense', csvNum(c.type === 'income' ? c.amount : -c.amount), scheduleText(c), csvNum((c.type === 'income' ? 1 : -1) * perMonth(c)), nx ? fmtDate(nx) : '', c.forecast ? 'Yes' : 'No', c.desc || '']; })];
+    } },
+    { id: 'cashflow', group: 'Cash flow & plan', name: 'Cash flow · 18 months', desc: 'Income, expenses, debt auto-pay and net by month, with a running total.', rows() {
+      const t = todayStr(); let run = 0;
+      return [['Month', 'Income', 'Expenses', 'Left over for debt', 'Debt auto-pay', 'Other minimums', 'Net', 'Running total'],
+        ...Array.from({ length: 18 }, (_, i) => cashflowMonth(shiftMonth(monthKey(t), i))).map((m) => [monthLabel(m.k, true), csvNum(m.inc), csvNum(m.exp), csvNum(m.inc - m.exp), csvNum(m.ap), csvNum(m.om), csvNum(m.net), csvNum(run = round2(run + m.net))])];
+    } },
+    { id: 'schedule', group: 'Cash flow & plan', name: 'Paydown schedule', desc: 'Each 1st-of-month sweep from the forecast: extra paydown, minimums, interest, debt and bank after.', rows() {
+      const sf = sweepForecast();
+      return [['Date', 'Extra paydown', 'Minimums paid', 'Interest added', 'Debt after', 'Bank after', 'Paid off'],
+        ...(sf?.months || []).filter((m) => !sf.free || m.date <= sf.free).map((m) => [fmtDate(m.date), csvNum(m.sweep), csvNum(m.mins), csvNum(m.interest), csvNum(m.debt), csvNum(m.bank), (m.off || []).map(debtName).join('; ')])];
+    } },
+    { id: 'milestones', group: 'Cash flow & plan', name: 'Milestones', desc: 'Plan date vs. expected date for each milestone (Progress vs plan).', rows() {
+      if (!state.plan) return [['Milestone', 'Plan', 'Expected', 'Months later (+) / early (−)', 'Done']];
+      return [['Milestone', 'Plan', 'Expected', 'Months later (+) / early (−)', 'Done'],
+        ...milestones(state.plan).map((m) => [m.title.replace(/\s*🎉/, ''), m.plan ? monthLabel(monthKey(m.plan), true) : 'Not in plan', m.done ? '' : m.now ? monthLabel(monthKey(m.now), true) : 'Over 10 years', !m.done && m.plan && m.now ? monthsDiff(monthKey(m.plan), monthKey(m.now)) : '', m.done ? fmtDate(m.when) : ''])];
+    } },
+  ];
+  const expFile = (x) => `debt-paydown-${x.id}-${todayStr()}.csv`;
+  function saveBlob(blob, name) {
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+  // Minimal .zip (stored, no compression) so "Download all" is one file, even on phones.
+  const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = (b) => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  function zipFiles(files) {
+    const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+    const now = new Date(), dosT = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1), dosD = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    for (const f of files) {
+      const name = enc.encode(f.name), data = enc.encode(f.text), crc = crc32(data);
+      const h = new DataView(new ArrayBuffer(30));
+      [[0, 0x04034b50, 4], [4, 20, 2], [6, 0x0800, 2], [8, 0, 2], [10, dosT, 2], [12, dosD, 2], [14, crc, 4], [18, data.length, 4], [22, data.length, 4], [26, name.length, 2], [28, 0, 2]].forEach(([o, v, n]) => (n === 4 ? h.setUint32(o, v, true) : h.setUint16(o, v, true)));
+      const cd = new DataView(new ArrayBuffer(46));
+      [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0x0800, 2], [10, 0, 2], [12, dosT, 2], [14, dosD, 2], [16, crc, 4], [20, data.length, 4], [24, data.length, 4], [28, name.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2], [36, 0, 2], [38, 0, 4], [42, off, 4]].forEach(([o, v, n]) => (n === 4 ? cd.setUint32(o, v, true) : cd.setUint16(o, v, true)));
+      parts.push(h, name, data); central.push(cd, name);
+      off += 30 + name.length + data.length;
+    }
+    const cdSize = central.reduce((a, x) => a + x.byteLength, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    [[0, 0x06054b50, 4], [4, 0, 2], [6, 0, 2], [8, files.length, 2], [10, files.length, 2], [12, cdSize, 4], [16, off, 4], [20, 0, 2]].forEach(([o, v, n]) => (n === 4 ? end.setUint32(o, v, true) : end.setUint16(o, v, true)));
+    return new Blob([...parts, ...central, end], { type: 'application/zip' });
+  }
+  function exportsView() {
+    const groups = [...new Set(EXPORTS.map((x) => x.group))];
+    const count = (x) => { try { return Math.max(0, x.rows().length - 1); } catch { return 0; } };
+    const DL = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>';
+    return `
+      <section class="card" id="exports" style="gap:6px">
+        <div class="stack"><h2>Export to CSV</h2><span class="small">Download a table to review in Excel, Google Sheets or Numbers. Amounts are plain numbers; dates are mm/dd/yyyy. Files are made on this device and never leave it unless you share them. To restore data, use the full backup on Sync instead.</span></div>
+        <button class="btn block" data-expall style="margin-top:6px">${DL} Download all (${EXPORTS.length} tables, .zip)</button>
+      </section>
+      ${groups.map((g) => `<section class="card" style="gap:0"><h2 style="margin-bottom:4px">${esc(g)}</h2>
+        ${EXPORTS.filter((x) => x.group === g).map((x) => { const n = count(x); return `<div class="exp-row"><span class="stack" style="gap:2px;min-width:0"><b style="font-size:14px">${esc(x.name)}</b><span class="small" style="font-size:12px">${esc(x.desc)}</span><span class="small" style="font-size:11px;color:#FFD88A">${n} row${n === 1 ? '' : 's'}</span></span><button type="button" class="exp-btn" data-exp="${x.id}"${n ? '' : ' disabled'} aria-label="Download ${esc(x.name)} as CSV">${DL}CSV</button></div>`; }).join('')}
+      </section>`).join('')}`;
+  }
+  function bindExports() {
+    app.querySelectorAll('[data-exp]').forEach((b) => b.onclick = () => {
+      const x = EXPORTS.find((y) => y.id === b.dataset.exp);
+      saveBlob(new Blob([toCsv(x.rows())], { type: 'text/csv;charset=utf-8' }), expFile(x));
+      toast(`Downloaded ${x.name}`);
+    });
+    const all = app.querySelector('[data-expall]');
+    if (all) all.onclick = () => {
+      const files = EXPORTS.map((x) => ({ name: expFile(x), text: toCsv(x.rows()) }));
+      saveBlob(zipFiles(files), `debt-paydown-exports-${todayStr()}.zip`);
+      toast(`Downloaded ${files.length} tables`);
+    };
   }
 
   /* What's new (Settings → What's new): one card per recap from whatsnew.js, each opening its full breakdown. */
@@ -1575,6 +1705,7 @@
   }
   function bindSettings() {
     bindSort('data-ssort', 'setDebtSort');
+    bindExports();
     const formEl = app.querySelector('[data-form]');
     const redrawAdd = () => { formEl.innerHTML = debtFields('nd', addForm); bindDebtFields(formEl, addForm, redrawAdd, null); };
     bindDebtFields(formEl, addForm, redrawAdd, null);
