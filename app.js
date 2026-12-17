@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v31'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v32'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -1468,7 +1468,7 @@
         <ul style="list-style:none;margin:0;padding:0">${list.map((d) => {
           const closed = !isOpen(d, t);
           return `<li><button class="dm-row" data-editdebt="${d.id}" aria-label="Edit ${esc(d.name)}">
-            <span class="stack" style="gap:3px;min-width:0"><b>${esc(d.name)}</b>${d.autoPay || d.lastInLine || promosOf(d).some((q) => q.end > t) ? `<span class="row" style="gap:4px;flex-wrap:wrap">${d.autoPay ? '<span class="tag income" style="font-size:10px;padding:2px 6px">AUTO-PAY</span>' : ''}${promosOf(d).filter((q) => q.end > t).slice(0, 1).map((q) => `<span class="tag promo" style="font-size:10px;padding:2px 6px">${q.kind === 'install' ? `INSTALLMENTS · ${money(q.pay)}/MO · ENDS ${fmtShort(q.end)}` : `0% PROMO · ENDS ${fmtShort(q.end)}`}</span>`).join('')}${d.lastInLine ? '<span class="tag last" style="font-size:10px;padding:2px 6px">LAST IN LINE</span>' : ''}</span>` : ''}<span class="small" style="font-size:11px">${minRuleText(d)}<br>Updated ${fmtShort(d.updatedAt || d.asOf)}</span></span>
+            <span class="stack" style="gap:3px;min-width:0"><b>${esc(d.name)}</b>${d.autoPay || d.lastInLine || promosOf(d).some((q) => q.end > t) ? `<span class="row" style="gap:4px;flex-wrap:wrap">${d.autoPay ? '<span class="tag income" style="font-size:10px;padding:2px 6px">AUTO-PAY</span>' : ''}${promosOf(d).filter((q) => q.end > t).slice(0, 1).map((q) => `<span class="tag promo" style="font-size:10px;padding:2px 6px">${q.kind === 'install' ? `INSTALLMENTS · ENDS ${fmtShort(q.end)}` : `0% PROMO · ENDS ${fmtShort(q.end)}`}</span>`).join('')}${d.lastInLine ? '<span class="tag last" style="font-size:10px;padding:2px 6px">LAST IN LINE</span>' : ''}</span>` : ''}<span class="small" style="font-size:11px">${minRuleText(d)}<br>Updated ${fmtShort(d.updatedAt || d.asOf)}</span></span>
             <span class="r">${d.apr}%</span>
             <b class="r">${closed ? '<span class="good">Paid off</span>' : money0(debtBalanceAt(d, t))}</b>
             <b class="r">${closed ? '—' : money0(debtMin(d))}</b>
