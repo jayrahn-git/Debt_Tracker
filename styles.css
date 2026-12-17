@@ -185,7 +185,12 @@ label.f, span.f { font-size: 12px; color: var(--muted); }
 .rg-head:focus-visible { outline: 2px solid #fff; outline-offset: 2px; border-radius: 6px; }
 .rg-chev { color: #FFD88A; transition: transform .15s; }
 .rg.open .rg-chev { transform: rotate(90deg); }
-.rg-items { list-style: none; margin: 0 0 6px; padding: 0 0 0 22px; }
+.rg-items { list-style: none; margin: 0 0 10px; padding: 2px 10px; border-radius: 12px; background: rgba(10, 14, 40, .32); border-left: 3px solid #FFD88A; }
+.rg-items > li:first-child .rec-row { border-top: 0; }
+.rg-items > li:nth-child(even) { background: rgba(255, 255, 255, .04); margin: 0 -10px; padding: 0 10px; }
+.rg-items .rec-row { border-top-color: rgba(255, 255, 255, .08); }
+.rg.open > .rg-head { padding-bottom: 8px; }
+.rg-head b { font-size: 15px; }
 .rg-all { all: unset; font-size: 12px; font-weight: 700; color: #FFD88A; padding: 5px 10px; border-radius: 999px; border: 1px solid rgba(255, 216, 138, .45); cursor: pointer; }
 .rg-all:disabled { opacity: .4; cursor: default; }
 .rg-all:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
