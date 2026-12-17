@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v27'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v28'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -657,7 +657,7 @@
 
   // Home: expected cash flow per calendar month: Inputs income and expenses on their real dates (a month with five
   // Fridays gets five weekly paychecks), plus each auto-pay debt's minimum at today's balance.
-  let cfSel = 0;
+  let cfSel = 0, cfAll = false;
   function cashflowMonth(k) {
     const first = `${k}-01`, last = lastDayOfMonth(k), t = todayStr();
     const ev = forecastEvents(addDaysU(first, -1), last).filter((e) => e.date >= first && e.date <= last);
@@ -670,7 +670,10 @@
     return { k, inc, exp, ap, om, auto, other, net: round2(inc - exp - ap - om) };
   }
   function cashflowCard() {
-    const t = todayStr(); const ms = [0, 1, 2].map((i) => cashflowMonth(shiftMonth(monthKey(t), i)));
+    const t = todayStr(); const ms = Array.from({ length: cfAll ? 18 : 3 }, (_, i) => cashflowMonth(shiftMonth(monthKey(t), i)));
+    let run = 0; const runs = ms.map((m) => (run = round2(run + m.net)));
+    const low = runs.reduce((a, v, i) => (v < a.v ? { v, i } : a), { v: Infinity, i: 0 });
+    const sg = (v) => `${v >= 0 ? '+' : '−'}${money0(Math.abs(v))}`;
     if (!ms.some((m) => m.inc || m.exp || m.ap)) return '';
     const sel = ms[Math.min(cfSel, ms.length - 1)];
     const out = sel.exp + sel.ap + sel.om; const base = Math.max(sel.inc, out) || 1;
@@ -696,10 +699,12 @@
           <span class="small" style="text-align:right">${sel.inc ? `Expenses + debt: ${(out / sel.inc * 100).toFixed(0)}% of income` : ''}</span>
         </div>
         <div class="between" style="padding-top:8px;border-top:1px solid var(--line);font-size:14px"><span>${sel.net >= 0 ? 'Left for extra paydowns' : 'Short this month'}</span><b class="${sel.net >= 0 ? 'good' : 'bad'}" style="font-size:18px">${sel.net >= 0 ? '' : '−'}${money0(Math.abs(sel.net))}</b></div>
-        <table class="cf-tbl"><thead><tr><th>Month</th><th>In</th><th>Out</th><th>Net</th></tr></thead><tbody>
-          ${ms.map((m, i) => `<tr data-cfm="${i}"${i === cfSel ? ' class="on"' : ''}><td>${monthLabel(m.k)}</td><td>${money0(m.inc)}</td><td>${money0(m.exp + m.ap + m.om)}</td><td class="${m.net >= 0 ? 'good' : 'bad'}">${m.net >= 0 ? '+' : '−'}${money0(Math.abs(m.net))}</td></tr>`).join('')}
+        <table class="cf-tbl"><thead><tr><th>Month</th><th>In</th><th>Out</th><th>Net</th>${cfAll ? '<th>Running</th>' : ''}</tr></thead><tbody>
+          ${ms.map((m, i) => `<tr data-cfm="${i}"${i === cfSel ? ' class="on"' : ''}><td>${monthLabel(m.k)}</td><td>${money0(m.inc)}</td><td>${money0(m.exp + m.ap + m.om)}</td><td class="${m.net >= 0 ? 'good' : 'bad'}">${sg(m.net)}</td>${cfAll ? `<td class="${runs[i] >= 0 ? '' : 'bad'}">${sg(runs[i])}</td>` : ''}</tr>`).join('')}
         </tbody></table>
-        <span class="small">Next 3 months · tap one to see it above. Out = expenses + debt auto-pay. Income and bills from Inputs, on their scheduled dates. Auto-pay uses each debt’s minimum at today’s balance.</span>
+        ${cfAll ? `<div class="cf-sum"><div class="between"><span>18-month total</span><b class="${run >= 0 ? 'good' : 'bad'}">${sg(run)}</b></div><div class="between"><span>Lowest running total</span><b class="${low.v >= 0 ? '' : 'bad'}">${sg(low.v)} <span class="small">· ${monthLabel(ms[low.i].k)}</span></b></div></div>` : ''}
+        <button type="button" class="cf-more" data-cfall aria-expanded="${cfAll}">${cfAll ? 'Show 3 months' : 'Show 18-month forecast'}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${cfAll ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'}"/></svg></button>
+        <span class="small">${cfAll ? 'Next 18 months · Running adds up each month’s net from this month on' : 'Next 3 months'} · tap one to see it above. Out = expenses + debt auto-pay. Income and bills from Inputs, on their scheduled dates. Auto-pay uses each debt’s minimum at today’s balance.</span>
       </section>`;
   }
   function chartCard(proj) {
@@ -856,7 +861,9 @@
     </section>`;
   }
   function bindHome() {
-    app.querySelectorAll('[data-cfm]').forEach((r) => { r.onclick = () => { cfSel = Number(r.dataset.cfm); render(true); }; });
+    app.querySelectorAll('[data-cfm]').forEach((r) => { r.onclick = () => { cfSel = Number(r.dataset.cfm); render(true); document.getElementById('cashflow')?.scrollIntoView({ block: 'start' }); }; });
+    const cfa = app.querySelector('[data-cfall]');
+    if (cfa) cfa.onclick = () => { cfAll = !cfAll; if (!cfAll && cfSel > 2) cfSel = 0; render(true); };
     bindSort('data-dsort', 'debtSort');
   }
 
@@ -1667,6 +1674,7 @@
   }
   // How much can go toward debt on the paydown date without the bank balance dropping below the reserve.
   // Only Inputs with Forecast on are used, each on its own date; minimums come out on their due days.
+  const GUARD_MONTHS = 12;
   function cashForecast() {
     const c = state.cash;
     const need = [];
@@ -1695,14 +1703,15 @@
       promoPay(r.bs, pm, null, r.bal);
       return { d, apr: d.apr, bal: Math.max(0, r.bal - pm), bs: r.bs, minNext: d.dueDay ? ruleMin(d, r.bal) : 0 };
     });
-    // After paying down, keep the balance above the reserve for the following month.
+    // After paying down, keep the balance at or above the reserve for the next GUARD_MONTHS months
+    // (Inputs and minimums only, no further paydowns), so a paydown never causes a later shortfall.
     // Two passes: a debt paid off by the suggestion has no later minimum.
-    const horizon = addMonths(end, 1);
-    const postEv = forecastEvents(end, horizon);
+    const guard = addMonths(end, GUARD_MONTHS);
+    const postEvAll = forecastEvents(end, guard);
     let closed = new Set(), hold = 0, low = { v: 0, date: end }, alloc = [], available = 0, postMins = [];
     for (let pass = 0; pass < 2; pass++) {
-      postMins = minsBetween(end, horizon, open.filter((d) => !closed.has(d.id)));
-      low = lowPoint([...postEv, ...minCh(postMins)], end);
+      postMins = minsBetween(end, guard, open.filter((d) => !closed.has(d.id)));
+      low = lowPoint([...postEvAll, ...minCh(postMins)], end);
       hold = Math.max(0, -low.v);
       available = Math.max(0, round2(subtotal - hold));
       let left = available; alloc = [];
@@ -1724,7 +1733,10 @@
       alloc.forEach((a) => { const x = ws.find((y) => y.d === a.d); a.payoff = x.bal <= 0.005; a.leftAfter = round2(Math.max(0, x.bal)); if (a.promo) a.promoAfter = round2(promoGroups(x.bs, x.bal).find((g) => g.b.p.id === a.promo.p.id)?.amt ?? Math.max(0, x.bs.find((q) => q.p.id === a.promo.p.id)?.rem || 0)); });
       closed = new Set(alloc.filter((a) => a.payoff).map((a) => a.d.id));
     }
-    const postShown = postMins.concat(minsBetween(end, horizon, open.filter((d) => closed.has(d.id))).map((e) => ({ ...e, closed: true })));
+    // Shown: the month after the paydown, or through the low point if that is later.
+    const horizon = [addMonths(end, 1), low.date].sort()[1];
+    const postEv = postEvAll.filter((e) => e.date <= horizon);
+    const postShown = postMins.filter((e) => e.date <= horizon).concat(minsBetween(end, horizon, open.filter((d) => closed.has(d.id))).map((e) => ({ ...e, closed: true })));
     // Timeline: cash events, minimums and the paydown itself.
     const mins = (ms) => ms.map((e) => ({ date: e.date, name: e.debt.name, amount: e.closed ? 0 : -e.amount, sub: e.closed ? 'closed after paydown' : `minimum, due ${ordinal(e.debt.dueDay)}`, kind: 'min' }));
     const timeline = [...preEv, ...mins(preMins)].sort((a, b) => a.date.localeCompare(b.date))
@@ -1890,7 +1902,7 @@
     if (sweepCache && sweepCache.key === key) return sweepCache.v;
     const start = c.bankAsOf, reserve = c.reserve, t = todayStr();
     const H = 91; // 13 weeks
-    const last = addMonths(start > t ? start : t, 120);
+    const last = addMonths(start > t ? start : t, 120 + GUARD_MONTHS);
     const flows = {};
     for (const e of forecastEvents(start, last)) flows[e.date] = (flows[e.date] || 0) + e.amount;
     const past = {};
@@ -1917,9 +1929,9 @@
       bal += flows[d] || 0;
       bal -= pay(debts, d, run);
       if (first && d >= t && owed(debts) > 0.004) {
-        // lowest balance until the day before the next 1st, without a sweep
+        // lowest balance over the next GUARD_MONTHS months with no further sweeps, so a sweep never causes a later shortfall
         const tmp = debts.map((x) => ({ ...x, bs: copyBuckets(x.bs) })); let b = bal, lo = bal;
-        for (let e = addDays(d, 1), nf = nextFirst(d); e < nf; e = addDays(e, 1)) { b += flows[e] || 0; b -= pay(tmp, e); lo = Math.min(lo, b); }
+        for (let e = addDays(d, 1), ge = addMonths(d, GUARD_MONTHS); e <= ge; e = addDays(e, 1)) { if (e.endsWith('-01')) for (const x of tmp) if (x.bal > 0) x.bal += promoMonth(x.bs, x.bal, x.apr, e); b += flows[e] || 0; b -= pay(tmp, e); lo = Math.min(lo, b); }
         const sweep = round2(Math.max(0, Math.min(lo - reserve, owed(debts))));
         let left = sweep;
         left = promoTopUps(debts, d, left, (x) => (x.d.dueDay ? ruleMin(x.d, x.bal) : 0), (x, p) => { promoPay(x.bs, p, d, x.bal); x.bal -= p; });
@@ -2164,7 +2176,7 @@
   function openHeldBack(f) {
     if (!fcOk(f)) return;
     const reserve = state.cash.reserve, md = (d) => fmtDate(d).slice(0, 5);
-    const to = addDays(f.end, 35);
+    const span = Math.max(35, daysBetween(f.end, f.lowDate) + 7), to = addDays(f.end, span);
     const startBal = round2(cashStart() + sum(cashEvents(f.start, f.end, f).map((e) => e.amount)));
     const ev = cashEvents(f.end, to, f).filter((e) => Math.abs(e.amount) > 0.004)
       .sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);
@@ -2181,7 +2193,7 @@
     const minV = Math.min(...pts.map((p) => p[1]));
     const step = 1000, ymax = Math.max(step, Math.ceil(Math.max(...pts.map((p) => p[1]), reserve) * 1.08 / step) * step), ymin = Math.min(0, Math.floor(minV / step) * step);
     const W = 340, L = 40, R = W - 6, T = 12, B = 122;
-    const X = (d) => L + (R - L) * daysBetween(f.end, d) / 35, Y = (v) => T + (B - T) * (1 - (v - ymin) / (ymax - ymin));
+    const X = (d) => L + (R - L) * daysBetween(f.end, d) / span, Y = (v) => T + (B - T) * (1 - (v - ymin) / (ymax - ymin));
     let path = `M${L},${Y(startBal).toFixed(1)}`;
     for (const [d, v] of pts.slice(1)) path += ` H${X(d).toFixed(1)} V${Y(v).toFixed(1)}`;
     path += ` H${R}`;
@@ -2191,7 +2203,7 @@
     const rY = Y(reserve);
     const low = pts.slice(1).reduce((a, p) => (p[1] < a[1] ? p : a), pts[0]);
     const lx = X(low[0]), ly = Y(low[1]), labLeft = lx > L + 110;
-    const mid = addDays(f.end, 17);
+    const mid = addDays(f.end, Math.round(span / 2));
     const ticks = [[f.end, 'start'], [mid, 'middle'], [to, 'end']].map(([d, a]) => `<text x="${X(d).toFixed(1)}" y="${B + 15}" text-anchor="${a}" font-size="10" fill="#C9D0F0">${md(d)}</text>`).join('');
     const neverBelow0 = minV >= -0.004, neverBelowR = minV >= reserve - 0.5;
     const dotOf = (r) => (r.kind === 'inc' ? '#7EEBB0' : r.kind === 'min' ? '#8FA8FF' : '#C9D0F0');
@@ -2204,20 +2216,20 @@
             <div class="stack" style="gap:2px"><span class="lbl" id="hb-t">Held back for after ${md(f.end)}</span><b style="font-size:30px;font-weight:900">${money0(f.hold)}</b></div>
             <button class="icon-btn" data-hbclose aria-label="Close"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
           </div>
-          <span class="small" style="line-height:1.45;margin-top:-6px">Bills due before your next paychecks catch up. Holding this back keeps the bank at or above your ${money0(reserve)} reserve — and never below $0 — through the low point on ${md(f.lowDate)}.</span>
+          <span class="small" style="line-height:1.45;margin-top:-6px">Bills due before your paychecks catch up, looking 12 months ahead. Holding this back keeps the bank at or above your ${money0(reserve)} reserve — and never below $0 — through the low point on ${md(f.lowDate)}.</span>
           <div class="hb-math">
             <div class="between"><span>Bills &amp; minimums ${win.length ? `${md(win[0].date)}–${md(f.lowDate)}` : ''}<br><span class="small" style="font-size:11px">${nBill} item${nBill === 1 ? '' : 's'}${big ? ` · largest: ${esc(big.name)} ${md(big.date)}` : ''}</span></span><b>−${money0(bills)}</b></div>
             <div class="between"><span>Income in the same window<br><span class="small" style="font-size:11px">${nPay} deposit${nPay === 1 ? '' : 's'}</span></span><b class="good">+${money0(inc)}</b></div>
             <div class="between total"><b>Short by → held back</b><b style="font-size:18px;color:#FFD88A">${money0(f.hold)}</b></div>
           </div>
-          <div class="between" style="align-items:baseline"><h3 style="margin:0;font-size:15px;font-weight:900">Next 5 weeks · ${md(addDays(f.end, 1))}–${md(to)}</h3><span style="font-size:12px;font-weight:700" class="${neverBelow0 ? 'good' : 'bad'}">${neverBelow0 ? 'Never below $0 ✓' : `Below $0 on ${md(pts.find((p) => p[1] < 0)[0])}`}</span></div>
-          <svg viewBox="0 0 ${W} 140" width="100%" style="flex:none" role="img" aria-label="${esc(`Bank balance for 5 weeks after the paydown: ${money0(startBal)} on ${fmtDate(f.end)}, lowest ${money0(low[1])} on ${fmtDate(low[0])}, ${money0(pts[pts.length - 1][1])} by ${fmtDate(to)}. Reserve ${money0(reserve)}.`)}">
+          <div class="between" style="align-items:baseline"><h3 style="margin:0;font-size:15px;font-weight:900">Next ${span <= 35 ? '5 weeks' : `${Math.round(span / 7)} weeks`} · ${md(addDays(f.end, 1))}–${md(to)}</h3><span style="font-size:12px;font-weight:700" class="${neverBelow0 ? 'good' : 'bad'}">${neverBelow0 ? 'Never below $0 ✓' : `Below $0 on ${md(pts.find((p) => p[1] < 0)[0])}`}</span></div>
+          <svg viewBox="0 0 ${W} 140" width="100%" style="flex:none" role="img" aria-label="${esc(`Bank balance for ${Math.round(span / 7)} weeks after the paydown: ${money0(startBal)} on ${fmtDate(f.end)}, lowest ${money0(low[1])} on ${fmtDate(low[0])}, ${money0(pts[pts.length - 1][1])} by ${fmtDate(to)}. Reserve ${money0(reserve)}.`)}">
             ${grid}
             <rect x="${L}" y="${Math.min(rY, B).toFixed(1)}" width="${R - L}" height="${Math.max(0, B - rY).toFixed(1)}" fill="rgba(255,90,90,.14)"/>
             <path d="${path} V${Y(Math.max(0, ymin)).toFixed(1)} H${L} Z" fill="rgba(143,168,255,.22)"/>
             <path d="${path}" fill="none" stroke="#fff" stroke-width="2"/>
             <line x1="${L}" x2="${R}" y1="${rY.toFixed(1)}" y2="${rY.toFixed(1)}" stroke="#FF5A5A" stroke-width="2"/>
-            <text x="${R - 2}" y="${(rY - 5).toFixed(1)}" text-anchor="end" font-size="10" font-weight="700" fill="#FF9E9E" stroke="#3E4A8C" stroke-width="3" paint-order="stroke">Reserve ${money0(reserve)}</text>
+            <text x="${lx > R - 150 && ly - rY < 30 ? L + 4 : R - 2}" y="${(rY - 5).toFixed(1)}" text-anchor="${lx > R - 150 && ly - rY < 30 ? 'start' : 'end'}" font-size="10" font-weight="700" fill="#FF9E9E" stroke="#3E4A8C" stroke-width="3" paint-order="stroke">Reserve ${money0(reserve)}</text>
             <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="4.5" fill="#FF5A5A" stroke="#fff" stroke-width="1.5"/>
             <text x="${(labLeft ? lx - 7 : lx + 7).toFixed(1)}" y="${(ly - 8).toFixed(1)}" text-anchor="${labLeft ? 'end' : 'start'}" font-size="10" font-weight="700" fill="#fff" stroke="#3E4A8C" stroke-width="3" paint-order="stroke">Low ${md(low[0])} · ${money0(low[1])}</text>
             ${ticks}
@@ -2406,13 +2418,13 @@
       ['Start with cash above your reserve', `Bank ${n(c.bank)} − revolving card ${n(c.revolving || 0)} − reserve ${n(c.reserve)} = <b>${n(f.base)}</b>`],
       ['Add what’s coming in and going out', 'All your Inputs, each on its own date: recurring items on their schedule, one-time postings on their posting date.'],
       ['Take out minimums due by the paydown date', `From each debt’s Min. pmt and due day in Settings: ${n(f.minsSum)} by ${fmtDate(f.end).slice(0, 5)}.`],
-      ['Hold back for the month after', f.hold > 0.5 ? `The paydown can’t push the balance below the reserve later. The lowest point after ${fmtDate(f.end).slice(0, 5)} is ${fmtDate(f.lowDate).slice(0, 5)}, so ${n(f.hold)} is held back.` : 'The paydown can’t push the balance below the reserve later. Nothing needs holding back this time.'],
+      ['Hold back for the next 12 months', f.hold > 0.5 ? `The paydown can’t push the balance below the reserve later. Looking 12 months ahead, the lowest point after ${fmtDate(f.end).slice(0, 5)} is ${fmtDate(f.lowDate).slice(0, 5)}, so ${n(f.hold)} is held back.` : 'The paydown can’t push the balance below the reserve later. Nothing needs holding back this time.'],
       ['What’s left is available', `<b>${n(f.available)}</b>, split by your payoff strategy (${state.strategy === 'snowball' ? 'Snowball' : 'Avalanche'}).`],
     ] : [
       ['Start with cash above your reserve', 'Bank balance − revolving card − reserve.'],
       ['Add what’s coming in and going out', 'All your Inputs, each on its own date.'],
       ['Take out minimums due by the paydown date', 'From each debt’s Min. pmt and due day in Settings.'],
-      ['Hold back for the month after', 'So the paydown can’t push the balance below the reserve later.'],
+      ['Hold back for the next 12 months', 'So the paydown can’t push the balance below the reserve at any point in the next 12 months.'],
       ['What’s left is available', 'Split by your payoff strategy.'],
     ];
     return `${head}
@@ -2421,7 +2433,7 @@
         <ol class="steps">${steps.map(([t, d], i) => `<li><span class="num">${i + 1}</span><span class="stack" style="gap:3px"><b style="font-size:14px">${t}</b><span class="small" style="font-size:13px">${d}</span></span></li>`).join('')}</ol>
       </section>
       ${fcOk(f) ? `<section class="card" style="gap:4px">
-        <div class="stack" style="margin-bottom:4px"><h2>Day by day</h2><span class="small">Every dated item from the bank balance date to a month after the paydown.</span></div>
+        <div class="stack" style="margin-bottom:4px"><h2>Day by day</h2><span class="small">Every dated item from the bank balance date to a month after the paydown (or through the low point, if later).</span></div>
         <ul class="list">${f.timeline.map((e) => `<li style="font-size:13px"><span style="display:flex;gap:10px"><span class="small" style="width:40px;flex:none">${fmtDate(e.date).slice(0, 5)}</span><span>${esc(e.name)}${e.low ? ' · low point' : ''}<br><span class="small">${esc(e.kind === 'pay' ? 'suggested on Forecast' : e.sub)}${e.low ? ` · bank at reserve ${money0(c.reserve)}` : ''}</span></span></span><b style="white-space:nowrap" class="${e.kind === 'pay' ? 'warn' : e.amount > 0 ? 'good' : ''}">${e.kind === 'min' && e.amount === 0 ? '$0' : sgn0(e.amount)}</b></li>`).join('')}</ul>
       </section>` : ''}
       <section class="card" style="gap:6px">

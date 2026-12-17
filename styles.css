@@ -479,4 +479,6 @@ i.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
 .cf-tbl th:first-child, .cf-tbl td:first-child { text-align: left; }
 .cf-tbl tr[data-cfm] { cursor: pointer; }
 .cf-tbl tr.on td { background: rgba(255, 255, 255, .08); }
+.cf-sum { display: flex; flex-direction: column; gap: 4px; font-size: 13px; padding: 8px 4px 0; border-top: 1px solid var(--line); }
+.cf-more { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; padding: 9px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255, 255, 255, .06); color: #FFD88A; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
 .cf-sub { padding: 8px 0 2px; border-top: 1px solid var(--line); font-size: 14px; }
