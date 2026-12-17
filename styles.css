@@ -470,3 +470,13 @@ i.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
 .inv-ch-nums b.inv-gain { color: #7EEBB0; }
 .inv-ch-range { width: 100%; accent-color: #FFD88A; margin: 0; }
 .inv-ch-nums > span { display: flex; flex-direction: column; flex: 1; gap: 1px; }
+.bar.cf-stack { display: flex; }
+.bar.cf-stack > div { border-radius: 0; }
+.bar.cf-stack > div:first-child { border-radius: 999px 0 0 999px; }
+.cf-tbl { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 4px; }
+.cf-tbl th { text-align: right; font-size: 11px; color: var(--muted); font-weight: 700; padding: 4px; }
+.cf-tbl td { text-align: right; padding: 8px 4px; border-top: 1px solid var(--line); font-weight: 700; }
+.cf-tbl th:first-child, .cf-tbl td:first-child { text-align: left; }
+.cf-tbl tr[data-cfm] { cursor: pointer; }
+.cf-tbl tr.on td { background: rgba(255, 255, 255, .08); }
+.cf-sub { padding: 8px 0 2px; border-top: 1px solid var(--line); font-size: 14px; }

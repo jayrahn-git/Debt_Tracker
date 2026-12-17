@@ -2,6 +2,40 @@
    highlights = [title, one-line summary]; body = the full breakdown (trusted, written with the release). */
 window.WHATS_NEW = [
   {
+    id: '2026-12-16',
+    date: '2026-12-16',
+    versions: 'Version 27',
+    intro: 'One card on Home now shows what’s coming in, what’s going out, and what’s left for debt each month.',
+    highlights: [
+      ['Monthly cash flow on Home', 'Income, expenses and debt auto-pay for this month and the next two'],
+    ],
+    body: (img) => `
+      <section class="card wn-sec">
+        <div class="wn-num">1</div>
+        <h2>See each month’s cash flow, debt auto-pay included</h2>
+        <p>The <b>Income vs. expenses</b> card on Home has been replaced by <b>Income vs. expenses &amp; debt auto-pay</b>. Instead of an average month, it shows a real calendar month. A paycheck or bill that lands five times in a month counts five times.</p>
+        <h3>Where to find it</h3>
+        <p><span class="wn-where">Home</span>, just below the Est. cash balance and Interest boxes.</p>
+        <h3>How to read it</h3>
+        <ol class="wn-steps">
+          <li><b>Income</b> minus <b>Expenses</b> (from your Inputs) gives <b>Left over for debt</b>.</li>
+          <li>Then <b>Debt auto-pay</b> is taken out: the minimum payment of every debt on auto-pay. Debts not on auto-pay show as <b>Other minimums</b>.</li>
+          <li>What remains is <b>Left for extra paydowns</b>. If it turns red and says <b>Short this month</b>, that month costs more than comes in.</li>
+          <li>The table at the bottom shows this month and the next two. Tap a month to see its breakdown at the top.</li>
+        </ol>
+        ${img('cashflow.jpg', 'Income vs. expenses and debt auto-pay card with a three-month table', 'Income, expenses, auto-pay, and what’s left')}
+        <p>Auto-pay amounts use today’s balances, so they’ll drop a little as you pay your debts down.</p>
+      </section>
+      <section class="card wn-sec">
+        <h2>Worth doing this week</h2>
+        <ol class="wn-steps">
+          <li>Look for a red month in the table. Plan ahead for it, for example by keeping some of this month’s leftover in the bank.</li>
+          <li>Check that every debt you pay automatically has <b>Auto-pay</b> turned on in Settings, so it’s counted here.</li>
+        </ol>
+        <span class="small">Names, amounts and dates in the picture are sample data.</span>
+      </section>`,
+  },
+  {
     id: '2026-12-08',
     date: '2026-12-08',
     versions: 'Versions 16–26',

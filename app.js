@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v26'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v27'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -586,7 +586,7 @@
         ${cashTile()}
         ${interestTile()}
       </section>
-      ${incomeVsExpensesCard()}
+      ${cashflowCard()}
       ${next14Tile()}
       ${pieCard()}
       ${promoCard()}
@@ -655,30 +655,53 @@
       : 'To see a forecast, add each debt’s Min. pmt in <a href="#settings">Settings</a> or your income on <a href="#inputs">Inputs</a>.';
   }
 
-  function incomeVsExpensesCard() {
-    const m = monthlyModel();
-    const income = m.income, exp = m.expense;
-    const expLabel = m.basis === 'avg' ? 'Monthly expenses (recurring + avg)' : 'Expenses (recurring + this month so far)';
-    if (!income) {
-      return `<section class="card"><div class="between"><span class="lbl">Income vs. expenses</span><span class="small">per month</span></div><p class="small" style="margin:0">Add your income on <a href="#inputs">Inputs</a> (e.g. a recurring Salary) to compare it with your expenses.</p></section>`;
-    }
-    const share = income > 0 ? exp / income : 0;
-    const left = income - exp;
+  // Home: expected cash flow per calendar month: Inputs income and expenses on their real dates (a month with five
+  // Fridays gets five weekly paychecks), plus each auto-pay debt's minimum at today's balance.
+  let cfSel = 0;
+  function cashflowMonth(k) {
+    const first = `${k}-01`, last = lastDayOfMonth(k), t = todayStr();
+    const ev = forecastEvents(addDaysU(first, -1), last).filter((e) => e.date >= first && e.date <= last);
+    const inc = round2(sum(ev.filter((e) => e.amount > 0).map((e) => e.amount)));
+    const exp = round2(-sum(ev.filter((e) => e.amount < 0).map((e) => e.amount)));
+    const open = state.debts.filter((d) => isOpen(d, t) && d.dueDay);
+    const auto = open.filter((d) => d.autoPay).map((d) => ({ d, amt: debtMin(d) })).filter((x) => x.amt > 0);
+    const other = open.filter((d) => !d.autoPay).map((d) => ({ d, amt: debtMin(d) })).filter((x) => x.amt > 0);
+    const ap = round2(sum(auto.map((x) => x.amt))), om = round2(sum(other.map((x) => x.amt)));
+    return { k, inc, exp, ap, om, auto, other, net: round2(inc - exp - ap - om) };
+  }
+  function cashflowCard() {
+    const t = todayStr(); const ms = [0, 1, 2].map((i) => cashflowMonth(shiftMonth(monthKey(t), i)));
+    if (!ms.some((m) => m.inc || m.exp || m.ap)) return '';
+    const sel = ms[Math.min(cfSel, ms.length - 1)];
+    const out = sel.exp + sel.ap + sel.om; const base = Math.max(sel.inc, out) || 1;
+    const w = (v) => `${(v / base * 100).toFixed(1)}%`;
+    const row = (label, v, color, extra = '') => `<div class="between" style="font-size:13px"><span class="row" style="gap:6px"><i class="sw" style="background:${color}"></i>${label}</span><b>${money0(v)}${extra}</b></div>`;
     return `
-      <section class="card">
-        <div class="between"><span class="lbl">Income vs. expenses</span><span class="small">per month</span></div>
+      <section class="card" id="cashflow">
+        <div class="between"><span class="lbl">Income vs. expenses &amp; debt auto-pay</span><span class="small">by month</span></div>
+        <div class="between" style="align-items:baseline"><b style="font-size:16px">${monthLabel(sel.k, true)}</b><span class="small">${cfSel ? 'expected' : 'this month · actual + expected'}</span></div>
         <div class="stack" style="gap:5px">
-          <div class="between" style="font-size:13px"><span>${m.basis === 'avg' ? 'Monthly income (recurring + avg)' : 'Monthly income'}</span><b>${money0(income)}</b></div>
-          <div class="bar"><div style="width:100%;background:#8FA8FF"></div></div>
+          ${row('Income', sel.inc, '#8FA8FF')}
+          <div class="bar"><div style="width:${w(sel.inc)};background:#8FA8FF"></div></div>
         </div>
         <div class="stack" style="gap:5px">
-          <div class="between" style="font-size:13px"><span>${expLabel}</span><b>${money0(exp)} <span style="font-weight:400;color:var(--muted)">· ${(share * 100).toFixed(0)}% of income</span></b></div>
-          <div class="bar"><div style="width:${Math.min(100, share * 100)}%;background:${share > 1 ? 'var(--bad)' : '#FFB86B'}"></div></div>
+          ${row('Expenses', sel.exp, '#FFB86B')}
+          <div class="bar"><div style="width:${w(sel.exp)};background:#FFB86B"></div></div>
         </div>
-        <div class="between" style="padding-top:8px;border-top:1px solid var(--line);font-size:14px"><span>${left >= 0 ? 'Left over for debt' : 'Short each month'}</span><b class="${left >= 0 ? 'good' : 'bad'}" style="font-size:18px">${money0(Math.abs(left))}</b></div>
+        <div class="between cf-sub"><span>${sel.inc - sel.exp >= 0 ? 'Left over for debt' : 'Short before debt'}</span><b class="${sel.inc - sel.exp >= 0 ? '' : 'bad'}">${sel.inc - sel.exp >= 0 ? '' : '−'}${money0(Math.abs(sel.inc - sel.exp))}</b></div>
+        <div class="stack" style="gap:5px">
+          ${row(`Debt auto-pay <span class="small">· ${sel.auto.length} debt${sel.auto.length === 1 ? '' : 's'}</span>`, sel.ap, '#B79CFF')}
+          ${sel.om ? row(`Other minimums <span class="small">· not on auto-pay</span>`, sel.om, '#F78FB3') : ''}
+          <div class="bar cf-stack"><div style="width:${w(sel.exp)};background:#FFB86B"></div><div style="width:${w(sel.ap)};background:#B79CFF"></div>${sel.om ? `<div style="width:${w(sel.om)};background:#F78FB3"></div>` : ''}</div>
+          <span class="small" style="text-align:right">${sel.inc ? `Expenses + debt: ${(out / sel.inc * 100).toFixed(0)}% of income` : ''}</span>
+        </div>
+        <div class="between" style="padding-top:8px;border-top:1px solid var(--line);font-size:14px"><span>${sel.net >= 0 ? 'Left for extra paydowns' : 'Short this month'}</span><b class="${sel.net >= 0 ? 'good' : 'bad'}" style="font-size:18px">${sel.net >= 0 ? '' : '−'}${money0(Math.abs(sel.net))}</b></div>
+        <table class="cf-tbl"><thead><tr><th>Month</th><th>In</th><th>Out</th><th>Net</th></tr></thead><tbody>
+          ${ms.map((m, i) => `<tr data-cfm="${i}"${i === cfSel ? ' class="on"' : ''}><td>${monthLabel(m.k)}</td><td>${money0(m.inc)}</td><td>${money0(m.exp + m.ap + m.om)}</td><td class="${m.net >= 0 ? 'good' : 'bad'}">${m.net >= 0 ? '+' : '−'}${money0(Math.abs(m.net))}</td></tr>`).join('')}
+        </tbody></table>
+        <span class="small">Next 3 months · tap one to see it above. Out = expenses + debt auto-pay. Income and bills from Inputs, on their scheduled dates. Auto-pay uses each debt’s minimum at today’s balance.</span>
       </section>`;
   }
-
   function chartCard(proj) {
     const t = todayStr();
     const firstAsOf = state.debts.map((d) => d.asOf).reduce((a, b) => (a < b ? a : b));
@@ -833,6 +856,7 @@
     </section>`;
   }
   function bindHome() {
+    app.querySelectorAll('[data-cfm]').forEach((r) => { r.onclick = () => { cfSel = Number(r.dataset.cfm); render(true); }; });
     bindSort('data-dsort', 'debtSort');
   }
 
