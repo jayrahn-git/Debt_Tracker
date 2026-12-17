@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v30'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v31'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -208,7 +208,10 @@
      bal = promo balance on the debt's "as of" date; kind 'deferred' = deferred interest (all interest
      since `start` is charged if any of it is left on `end`), 'zero' = true 0% (no catch-up).
      Payments go to the card's regular balance first (like the card does with the higher-APR part), then to
-     deferred promos soonest-ending first, then true 0% promos. Promo balances are interest-free until they end. */
+     deferred promos soonest-ending first, then true 0% promos. Promo balances are interest-free until they end.
+     kind 'install' = fixed installment plan (e.g. CareCredit 48-month): pay = monthly installment, n = number of
+     payments, apr = the plan's own APR (often 0%), end = start + n months. It builds interest at its own APR and
+     its installment is part of the card's minimum. */
   const promosOf = (d) => (Array.isArray(d.promos) ? d.promos : []).filter((p) => validDate(p.end) && p.bal > 0).sort((a, b) => a.end.localeCompare(b.end));
   const monthsApart = (a, b) => Math.max(0, daysBetween(a, b) / 30.4375);
   function promoBuckets(d) {
@@ -225,12 +228,17 @@
       if (b.rem <= 0.004 && !b.cleared) b.cleared = date || true;
     }
   }
-  const promoOrder = (bs) => [...bs.filter((b) => b.p.kind === 'deferred'), ...bs.filter((b) => b.p.kind !== 'deferred')];
+  const promoOrder = (bs) => [...bs.filter((b) => b.p.kind === 'deferred'), ...bs.filter((b) => b.p.kind === 'install'), ...bs.filter((b) => b.p.kind !== 'deferred' && b.p.kind !== 'install')];
+  const isInst = (b) => b.p.kind === 'install' && !b.done && b.rem > 0.004;
+  // Installment-plan amounts still owed in `bs`, and this month's installments (never more than what's left).
+  const instLeft = (bs) => sum((bs || []).filter(isInst).map((b) => b.rem));
+  const instDue = (bs) => round2(sum((bs || []).filter(isInst).map((b) => Math.min(Number(b.p.pay) || 0, b.rem))));
   const promoLeft = (bs) => sum(bs.filter((b) => !b.done).map((b) => Math.max(0, b.rem)));
   // One month of interest on `bal` at interest date `date`: none on active promo balances; a deferred
   // promo that ends with a balance left adds the interest it built up since its start.
   function promoMonth(bs, bal, apr, date) {
     let extra = 0;
+    const inst = [];
     for (const b of bs) {
       if (b.done) continue;
       if (b.p.end <= date) {
@@ -239,8 +247,11 @@
         continue;
       }
       if (b.p.kind === 'deferred') b.acc += Math.max(0, b.rem) * apr / 1200;
+      if (b.p.kind === 'install' && b.rem > 0.004 && b.p.apr > 0) inst.push([b, Math.max(0, b.rem) * b.p.apr / 1200]);
     }
-    return Math.max(0, bal - promoLeft(bs)) * apr / 1200 + extra;
+    const reg = Math.max(0, bal - promoLeft(bs)) * apr / 1200;
+    for (const [b, i] of inst) { b.rem += i; extra += i; } // an installment plan builds interest at its own APR
+    return reg + extra;
   }
   // A deferred-interest promo should be fully paid 60 days before it ends.
   const promoBy = (p) => addDaysU(p.end, -60);
@@ -260,7 +271,7 @@
     return round2(sum(promoGroups(bs, bal).filter((g) => g.b.p.end > date).map((g) => g.amt / promoPaysLeft(date, g.b.p))));
   }
   // Effective APR for payoff ordering: a balance that is all promo counts as 0%.
-  const effApr = (x) => (x.bs && x.bs.length && promoLeft(x.bs) >= x.bal - 0.5 ? 0 : x.apr);
+  const effApr = (x) => (x.bs && x.bs.length && promoLeft(x.bs) >= x.bal - 0.5 ? Math.max(0, ...x.bs.filter(isInst).map((b) => Number(b.p.apr) || 0)) : x.apr);
   const totalBalanceAt = (at) => round2(sum(state.debts.map((d) => debtBalanceAt(d, at))));
   const startingDebt = () => round2(sum(state.debts.map((d) => d.balance)));
   const isOpen = (d, at = todayStr()) => !(d.paidOff && d.paidOff <= at) && debtBalanceAt(d, at) > 0.004;
@@ -386,16 +397,20 @@
 
   // Minimum payment for a debt with a given balance: a fixed $ amount, or a % of the balance
   // with an optional $ floor (whichever is higher). Never more than the balance itself.
-  function ruleMin(d, bal) {
+  function ruleMin(d, bal, bs) {
     if (bal <= 0) return 0;
+    const due = instDue(bs);
+    if (due > 0) return round2(Math.min(bal, due + ruleMin(d, Math.max(0, bal - instLeft(bs)))));
     const v = Number(d.minValue) || 0;
     const m = d.minType === '%' ? Math.max(bal * v / 100, Number(d.minFloor) || 0) : v;
     return round2(Math.min(m, bal));
   }
-  const debtMin = (d, at = todayStr()) => (isOpen(d, at) ? ruleMin(d, debtBalanceAt(d, at)) : 0);
+  const debtMin = (d, at = todayStr()) => { if (!isOpen(d, at)) return 0; const r = replayDebt(d, at); return ruleMin(d, r.bal, r.bs); };
   const totalMin = () => round2(sum(state.debts.map((d) => debtMin(d))));
   function minRuleText(d) {
     const v = Number(d.minValue) || 0;
+    const ins = promosOf(d).filter((q) => q.kind === 'install' && q.end > todayStr());
+    if (ins.length) return `${ins.map((q) => `${money(q.pay)}/mo installment`).join(' + ')} + ${d.minType === '%' ? `${v}% of the rest` : `${money0(v)} fixed`}`;
     if (d.minType === '%') return `${v}% of balance${Number(d.minFloor) ? `, min ${money0(d.minFloor)}` : ''}`;
     return `${money0(v)} fixed`;
   }
@@ -460,7 +475,7 @@
       let pay = Math.min(cap.amount, total);
       const paid = new Map();
       const give = (x, p) => { promoPay(x.bs, p, md, x.bal); x.bal -= p; pay -= p; paid.set(x, (paid.get(x) || 0) + p); };
-      for (const x of sortByAprPlain(debts)) give(x, Math.min(ruleMin(x.rule, x.bal), pay));
+      for (const x of sortByAprPlain(debts)) give(x, Math.min(ruleMin(x.rule, x.bal, x.bs), pay));
       pay = promoTopUps(debts, md, pay, (x) => paid.get(x), (x, p) => { promoPay(x.bs, p, md, x.bal); x.bal -= p; paid.set(x, (paid.get(x) || 0) + p); });
       const order = strategyOrder(debts);
       for (const x of order) { if (pay <= 0) break; const p = Math.min(x.bal, pay); promoPay(x.bs, p, md, x.bal); x.bal -= p; pay -= p; }
@@ -611,7 +626,7 @@
         const need = round2(g.amt / promoPaysLeft(t, b.p));
         const sb = simX?.bs.find((y) => y.p.id === b.p.id && y.p.end === b.p.end);
         const stake = b.p.kind === 'deferred' ? round2(b.acc + Math.max(0, b.rem) * d.apr / 1200 * monthsApart(t, b.p.end)) : 0;
-        out.push({ d, b, rem: round2(Math.max(0, b.rem)), regular: g.regular, group: g.amt, need, by: promoBy(b.p), cleared: sb?.cleared && sb.cleared !== true ? sb.cleared : (b.rem <= 0.004 ? t : null), charged: sb?.charged || 0, stake, min: ruleMin(d, now.bal), known: !!sb });
+        out.push({ d, b, rem: round2(Math.max(0, b.rem)), regular: g.regular, group: g.amt, need, by: promoBy(b.p), cleared: sb?.cleared && sb.cleared !== true ? sb.cleared : (b.rem <= 0.004 ? t : null), charged: sb?.charged || 0, stake, min: ruleMin(d, now.bal, now.bs), known: !!sb });
       }
     }
     return out.sort((a, b) => a.b.p.end.localeCompare(b.b.p.end));
@@ -1268,7 +1283,7 @@
         if (d.paidOff && due >= d.paidOff) continue;
         const key = `${d.id}|${due}`;
         if (have.has(key) || skipped.has(key)) continue;
-        const amount = ruleMin(d, debtBalanceAt(d, due));
+        const rd = replayDebt(d, due), amount = d.paidOff && d.paidOff <= due ? 0 : ruleMin(d, rd.bal, rd.bs);
         if (amount <= 0) continue;
         state.entries.push({ id: uid(), type: 'payment', debtId: d.id, amount, date: due, description: 'Auto-pay', auto: true, autoKey: key, createdAt: Date.now() });
         have.add(key);
@@ -1299,7 +1314,7 @@
     minType: d.minType || '$', minValue: d.minValue ? String(d.minValue) : '', minFloor: d.minFloor ? String(d.minFloor) : '',
     autoPay: !!d.autoPay, autoPaySince: d.autoPaySince || todayStr(),
     lastInLine: !!d.lastInLine,
-    promos: (d.promos || []).map((p) => ({ id: p.id, label: p.label || '', bal: p.bal ? p.bal.toFixed(2) : '', start: p.start || '', end: p.end || '', kind: p.kind || 'deferred' })),
+    promos: (d.promos || []).map((p) => ({ id: p.id, label: p.label || '', bal: p.bal ? p.bal.toFixed(2) : '', start: p.start || '', end: p.end || '', kind: p.kind || 'deferred', pay: p.pay ? String(p.pay) : '', n: p.n ? String(p.n) : '', apr: p.apr != null && p.kind === 'install' ? String(p.apr) : '' })),
   });
   let addForm = blankForm();
 
@@ -1334,6 +1349,14 @@
         ${f.autoPay ? `<div class="between"><label${lab} for="${p}-since">Starting from</label><div class="${fld}" style="width:170px"><input id="${p}-since" data-f="autoPaySince" type="date" value="${esc(f.autoPaySince)}"></div></div>` : ''}
       </div>`;
   }
+  // APR that makes `left` payments of `pay` pay off `bal` (0 if they cover it with no interest; null if they can't).
+  function impliedApr(bal, pay, left) {
+    if (pay * left < bal - 0.5) return null;
+    if (pay * left <= bal + 0.5) return 0;
+    let lo = 0, hi = 2;
+    for (let k = 0; k < 80; k++) { const r = (lo + hi) / 2 / 12, pv = pay * (1 - Math.pow(1 + r, -left)) / r; if (pv > bal) lo = (lo + hi) / 2; else hi = (lo + hi) / 2; }
+    return round2(lo * 100);
+  }
   function promoFields(p, f, fld, lab, light) {
     const pre = (x) => `<span class="pre" aria-hidden="true">${x}</span>`;
     const rows = f.promos.map((q, i) => `
@@ -1341,16 +1364,19 @@
         <div class="between"><b style="font-size:13px">Promo ${i + 1}</b><button type="button" class="icon-btn" data-prm="${i}" aria-label="Remove promo ${i + 1}">${TRASH}</button></div>
         <div class="${fld}"><input id="${p}-pl${i}" data-pf="${i}:label" maxlength="30" placeholder="Label, e.g. Dental 12-mo" aria-label="Promo ${i + 1} label" value="${esc(q.label)}"></div>
         <div class="grid2" style="gap:8px">
-          <div class="stack"><label${lab} for="${p}-ps${i}">Promo started</label><div class="${fld}"><input id="${p}-ps${i}" data-pf="${i}:start" type="date" value="${esc(q.start)}"></div></div>
-          <div class="stack"><label${lab} for="${p}-pe${i}">Promo ends</label><div class="${fld}"><input id="${p}-pe${i}" data-pf="${i}:end" type="date" value="${esc(q.end)}"></div></div>
-          <div class="stack"><label${lab} for="${p}-pb${i}">Promo balance</label><div class="${fld}">${pre('$')}<input id="${p}-pb${i}" data-pf="${i}:bal" inputmode="decimal" placeholder="0.00" value="${esc(q.bal)}"></div></div>
-          <div class="stack"><span${lab}>Type</span><div class="seg-mini" role="group" aria-label="Promo ${i + 1} type" style="align-self:flex-start;margin-top:4px">${[['deferred', 'Deferred'], ['zero', 'True 0%']].map(([k, l]) => `<button type="button" class="mtog" style="width:auto;padding:0 10px" aria-pressed="${q.kind === k}" data-pk="${i}:${k}">${l}</button>`).join('')}</div></div>
+          <div class="stack" style="grid-column:1 / -1"><span${lab}>Type</span><div class="seg-mini" role="group" aria-label="Promo ${i + 1} type" style="align-self:flex-start;margin-top:4px">${[['deferred', 'Deferred'], ['zero', 'True 0%'], ['install', 'Installments']].map(([k, l]) => `<button type="button" class="mtog" style="width:auto;padding:0 10px" aria-pressed="${q.kind === k}" data-pk="${i}:${k}">${l}</button>`).join('')}</div></div>
+          <div class="stack"><label${lab} for="${p}-ps${i}">${q.kind === 'install' ? 'Plan started' : 'Promo started'}</label><div class="${fld}"><input id="${p}-ps${i}" data-pf="${i}:start" type="date" value="${esc(q.start)}"></div></div>
+          ${q.kind === 'install' ? `<div class="stack"><label${lab} for="${p}-pp${i}">Monthly installment</label><div class="${fld}">${pre('$')}<input id="${p}-pp${i}" data-pf="${i}:pay" inputmode="decimal" placeholder="0.00" value="${esc(q.pay)}"></div></div>
+          <div class="stack"><label${lab} for="${p}-pn${i}">Number of payments</label><div class="${fld}"><input id="${p}-pn${i}" data-pf="${i}:n" inputmode="numeric" placeholder="48" value="${esc(q.n)}"></div></div>
+          <div class="stack"><label${lab} for="${p}-pa${i}">Plan APR</label><div class="${fld}"><input id="${p}-pa${i}" data-pf="${i}:apr" inputmode="decimal" placeholder="auto" value="${esc(q.apr)}">${pre('%')}</div></div>`
+          : `<div class="stack"><label${lab} for="${p}-pe${i}">Promo ends</label><div class="${fld}"><input id="${p}-pe${i}" data-pf="${i}:end" type="date" value="${esc(q.end)}"></div></div>`}
+          <div class="stack"><label${lab} for="${p}-pb${i}">${q.kind === 'install' ? 'Plan balance' : 'Promo balance'}</label><div class="${fld}">${pre('$')}<input id="${p}-pb${i}" data-pf="${i}:bal" inputmode="decimal" placeholder="0.00" value="${esc(q.bal)}"></div></div>
         </div>
-        <span class="small" style="font-size:11px">${q.kind === 'zero' ? 'True 0%: no interest until it ends; anything left then starts at the APR above.' : 'Deferred interest: if any of it is left on the end date, all interest since it started (at the APR above) is charged.'}</span>
+        <span class="small" style="font-size:11px">${q.kind === 'install' && validDate(q.start) && Number.isInteger(Number(q.n)) && Number(q.n) > 0 ? `<b style="color:inherit">Ends ${fmtDate(addMonths(q.start, Number(q.n)))}</b> · ` : ''}${q.kind === 'install' ? 'Installments: a fixed payment every month until the plan ends (e.g. CareCredit 48 months). The installment is part of the card’s minimum. Leave Plan APR blank to work it out from the balance, payment and payments left; use 0 for a 0% plan.' : q.kind === 'zero' ? 'True 0%: no interest until it ends; anything left then starts at the APR above.' : 'Deferred interest: if any of it is left on the end date, all interest since it started (at the APR above) is charged.'}</span>
       </div>`).join('');
     return `
       <div class="stack" style="gap:8px;padding:10px 12px;border-radius:10px;background:${light ? '#EEF0FA' : 'var(--field)'}">
-        <div class="stack" style="gap:2px"><span style="font-size:14px;font-weight:700">0% promo balances</span><span class="small">From your statement, as of the “balance as of” date. Payments go to the promo that ends soonest first. Deferred-interest promos are targeted to be paid off 60 days before they end.</span></div>
+        <div class="stack" style="gap:2px"><span style="font-size:14px;font-weight:700">Promo balances &amp; installment plans</span><span class="small">From your statement, as of the “balance as of” date. Payments go to the promo that ends soonest first. Deferred-interest promos are targeted to be paid off 60 days before they end.</span></div>
         ${rows}
         <button type="button" class="btn2" style="min-height:38px;font-size:13px" data-padd>+ Add a promo balance</button>
       </div>`;
@@ -1359,11 +1385,11 @@
   function bindDebtFields(root, f, rerender, existing) {
     root.querySelectorAll('[data-f]').forEach((el) => el.addEventListener('input', () => { f[el.dataset.f] = el.value; }));
     root.querySelectorAll('[data-mt]').forEach((b) => b.onclick = () => { f.minType = b.dataset.mt; rerender(); });
-    root.querySelectorAll('[data-pf]').forEach((el) => { const [i, k] = el.dataset.pf.split(':'); const set = () => { f.promos[i][k] = el.value; }; el.addEventListener('input', set); el.addEventListener('change', set); });
+    root.querySelectorAll('[data-pf]').forEach((el) => { const [i, k] = el.dataset.pf.split(':'); const set = () => { f.promos[i][k] = el.value; }; el.addEventListener('input', set); el.addEventListener('change', () => { set(); if (f.promos[i].kind === 'install' && (k === 'start' || k === 'n')) rerender(); }); });
     root.querySelectorAll('[data-pk]').forEach((b) => b.onclick = () => { const [i, k] = b.dataset.pk.split(':'); f.promos[i].kind = k; rerender(); });
     root.querySelectorAll('[data-prm]').forEach((b) => b.onclick = () => { f.promos.splice(Number(b.dataset.prm), 1); rerender(); });
     root.querySelector('[data-lil]').onclick = () => { f.lastInLine = !f.lastInLine; rerender(); };
-    root.querySelector('[data-padd]').onclick = () => { f.promos.push({ id: 'p_' + uid(), label: '', bal: '', start: '', end: '', kind: 'deferred' }); rerender(); };
+    root.querySelector('[data-padd]').onclick = () => { f.promos.push({ id: 'p_' + uid(), label: '', bal: '', start: '', end: '', kind: 'deferred', pay: '', n: '', apr: '' }); rerender(); };
     root.querySelector('[data-ap]').onclick = async () => {
       if (f.autoPay && existing?.autoPay) {
         const ok = await confirmAutopayOff(existing);
@@ -1396,7 +1422,20 @@
     const promos = [];
     for (const [i, q] of (f.promos || []).entries()) {
       const pb = parseMoney(q.bal), pl = q.label.trim() || `Promo ${i + 1}`;
-      if (!(pb > 0)) return { error: `${label} · ${pl}: enter the promo balance` };
+      if (!(pb > 0)) return { error: `${label} · ${pl}: enter the ${q.kind === 'install' ? 'plan' : 'promo'} balance` };
+      if (q.kind === 'install') {
+        const pay = parseMoney(q.pay), n = Number(String(q.n).trim());
+        if (!validDate(q.start)) return { error: `${label} · ${pl}: enter the date the plan started` };
+        if (!(pay > 0)) return { error: `${label} · ${pl}: enter the monthly installment` };
+        if (!(Number.isInteger(n) && n >= 1 && n <= 360)) return { error: `${label} · ${pl}: number of payments must be 1–360` };
+        const end = addMonths(q.start, n);
+        const left = Math.max(1, n - Math.max(0, monthsDiff(monthKey(q.start), monthKey(f.asOf))));
+        let pa = String(q.apr).trim() === '' ? impliedApr(pb, pay, left) : num(q.apr);
+        if (pa == null) return { error: `${label} · ${pl}: ${left} payments of ${money(pay)} don’t cover ${money(pb)}. Check the amounts, or enter the plan APR.` };
+        if (!Number.isFinite(pa) || pa < 0 || pa > 99) return { error: `${label} · ${pl}: plan APR must be 0–99%` };
+        promos.push({ id: q.id || 'p_' + uid(), label: q.label.trim(), bal: round2(pb), start: q.start, end, kind: 'install', pay: round2(pay), n, apr: round2(pa) });
+        continue;
+      }
       if (!validDate(q.end)) return { error: `${label} · ${pl}: enter the promo end date` };
       if (q.start && !validDate(q.start)) return { error: `${label} · ${pl}: promo start date is invalid` };
       if (q.start && q.start >= q.end) return { error: `${label} · ${pl}: the promo must start before it ends` };
@@ -1429,7 +1468,7 @@
         <ul style="list-style:none;margin:0;padding:0">${list.map((d) => {
           const closed = !isOpen(d, t);
           return `<li><button class="dm-row" data-editdebt="${d.id}" aria-label="Edit ${esc(d.name)}">
-            <span class="stack" style="gap:3px;min-width:0"><b>${esc(d.name)}</b>${d.autoPay || d.lastInLine || promosOf(d).some((q) => q.end > t) ? `<span class="row" style="gap:4px;flex-wrap:wrap">${d.autoPay ? '<span class="tag income" style="font-size:10px;padding:2px 6px">AUTO-PAY</span>' : ''}${promosOf(d).filter((q) => q.end > t).slice(0, 1).map((q) => `<span class="tag promo" style="font-size:10px;padding:2px 6px">0% PROMO · ENDS ${fmtShort(q.end)}</span>`).join('')}${d.lastInLine ? '<span class="tag last" style="font-size:10px;padding:2px 6px">LAST IN LINE</span>' : ''}</span>` : ''}<span class="small" style="font-size:11px">${minRuleText(d)}<br>Updated ${fmtShort(d.updatedAt || d.asOf)}</span></span>
+            <span class="stack" style="gap:3px;min-width:0"><b>${esc(d.name)}</b>${d.autoPay || d.lastInLine || promosOf(d).some((q) => q.end > t) ? `<span class="row" style="gap:4px;flex-wrap:wrap">${d.autoPay ? '<span class="tag income" style="font-size:10px;padding:2px 6px">AUTO-PAY</span>' : ''}${promosOf(d).filter((q) => q.end > t).slice(0, 1).map((q) => `<span class="tag promo" style="font-size:10px;padding:2px 6px">${q.kind === 'install' ? `INSTALLMENTS · ${money(q.pay)}/MO · ENDS ${fmtShort(q.end)}` : `0% PROMO · ENDS ${fmtShort(q.end)}`}</span>`).join('')}${d.lastInLine ? '<span class="tag last" style="font-size:10px;padding:2px 6px">LAST IN LINE</span>' : ''}</span>` : ''}<span class="small" style="font-size:11px">${minRuleText(d)}<br>Updated ${fmtShort(d.updatedAt || d.asOf)}</span></span>
             <span class="r">${d.apr}%</span>
             <b class="r">${closed ? '<span class="good">Paid off</span>' : money0(debtBalanceAt(d, t))}</b>
             <b class="r">${closed ? '—' : money0(debtMin(d))}</b>
@@ -1701,7 +1740,7 @@
     const owed = open.map((d) => {
       const r = replayDebt(d, t), pm = sum(preMins.filter((e) => e.debt === d).map((e) => e.amount));
       promoPay(r.bs, pm, null, r.bal);
-      return { d, apr: d.apr, bal: Math.max(0, r.bal - pm), bs: r.bs, minNext: d.dueDay ? ruleMin(d, r.bal) : 0 };
+      return { d, apr: d.apr, bal: Math.max(0, r.bal - pm), bs: r.bs, minNext: d.dueDay ? ruleMin(d, r.bal, r.bs) : 0 };
     });
     // After paying down, keep the balance at or above the reserve for the next GUARD_MONTHS months
     // (Inputs and minimums only, no further paydowns), so a paydown never causes a later shortfall.
@@ -1912,7 +1951,7 @@
     for (const p of paidOut(start, t < start ? start : t)) (past[p.date] ||= []).push(p);
     const debts = state.debts.filter((d) => isOpen(d, start)).map((d) => { const r = replayDebt(d, start); return { d, apr: d.apr, bal: r.bal, bs: r.bs }; });
     const owed = (ds) => sum(ds.map((x) => Math.max(0, x.bal)));
-    const minsOn = (ds, d) => ds.filter((x) => x.bal > 0.004 && x.d.dueDay && dueInMonth(x.d, monthKey(d)) === d).map((x) => ({ x, amount: ruleMin(x.d, x.bal) }));
+    const minsOn = (ds, d) => ds.filter((x) => x.bal > 0.004 && x.d.dueDay && dueInMonth(x.d, monthKey(d)) === d).map((x) => ({ x, amount: ruleMin(x.d, x.bal, x.bs) }));
     const pay = (ds, d, run) => { // card payments on day d; returns cash out
       let outv = 0;
       if (d <= t) {
@@ -1937,7 +1976,7 @@
         for (let e = addDays(d, 1), ge = addMonths(d, GUARD_MONTHS); e <= ge; e = addDays(e, 1)) { if (e.endsWith('-01')) for (const x of tmp) if (x.bal > 0) x.bal += promoMonth(x.bs, x.bal, x.apr, e); b += flows[e] || 0; b -= pay(tmp, e); lo = Math.min(lo, b); }
         const sweep = round2(Math.max(0, Math.min(lo - reserve, owed(debts))));
         let left = sweep;
-        left = promoTopUps(debts, d, left, (x) => (x.d.dueDay ? ruleMin(x.d, x.bal) : 0), (x, p) => { promoPay(x.bs, p, d, x.bal); x.bal -= p; });
+        left = promoTopUps(debts, d, left, (x) => (x.d.dueDay ? ruleMin(x.d, x.bal, x.bs) : 0), (x, p) => { promoPay(x.bs, p, d, x.bal); x.bal -= p; });
         for (const x of strategyOrder(debts.filter((y) => y.bal > 0.004))) { if (left <= 0.004) break; const p = Math.min(left, x.bal); promoPay(x.bs, p, d, x.bal); x.bal -= p; left -= p; }
         bal -= sweep;
         const off = debts.filter((x) => !x.off && x.bal <= 0.5).map((x) => { x.off = d; return x.d.id; });
@@ -3159,7 +3198,7 @@
   }
 
   // Interest: estimates using balance × APR ÷ 12, the same monthly step the balances use.
-  const monthInterest = (d, at = todayStr()) => { if (!isOpen(d, at) || !(d.apr > 0)) return 0; const r = replayDebt(d, at); return round2(Math.max(0, r.bal - promoLeft(r.bs)) * d.apr / 1200); };
+  const monthInterest = (d, at = todayStr()) => { if (!isOpen(d, at)) return 0; const r = replayDebt(d, at); return round2(Math.max(0, r.bal - promoLeft(r.bs)) * (d.apr || 0) / 1200 + sum(r.bs.filter(isInst).map((b) => b.rem * (Number(b.p.apr) || 0) / 1200))); };
   function interestBetween(debt, from, to) { // interest added at each monthly anniversary in (from, to]
     if (!(debt.apr > 0)) return 0;
     if (debt.paidOff && debt.paidOff <= debt.asOf) return 0;
