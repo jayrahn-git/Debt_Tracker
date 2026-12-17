@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v29'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v30'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -2972,9 +2972,14 @@
     const checks = planChecks(plan);
     const pctAt = (debt) => (base > 0 ? (base - debt) / base * 100 : 0);
     const out = [];
+    // The current forecast (same as Home's sweeps), so each milestone also shows when it's expected now.
+    const sf = sweepForecast(), offNow = {};
+    (sf?.months || []).forEach((m) => (m.off || []).forEach((id) => { offNow[id] ||= m.date; }));
+    const nowOf = (ids) => { const ds = ids.map((id) => offNow[id]); return ds.every(Boolean) ? ds.sort().pop() : null; };
     // debts, grouped by the month the plan pays them off
     const groups = {};
     for (const [id, d] of Object.entries(plan.offs || {})) { const debt = debtById(id); if (debt) (groups[d] ||= []).push(debt); }
+    for (const debt of state.debts) if (!(debt.id in (plan.offs || {})) && isOpen(debt, t)) out.push({ title: `${debt.name} paid off`, plan: null, now: offNow[debt.id] || null, done: false, when: null, added: true });
     for (const [d, ds] of Object.entries(groups)) {
       const done = ds.every((x) => !isOpen(x, t));
       let when = null;
@@ -2983,17 +2988,18 @@
         when = offDates.sort().pop();
       }
       const names = ds.map((x) => x.name);
-      out.push({ title: `${names.length > 2 ? `${names.slice(0, -1).join(', ')} & ${names.at(-1)}` : names.join(' & ')} paid off`, plan: d, done, when });
+      out.push({ title: `${names.length > 2 ? `${names.slice(0, -1).join(', ')} & ${names.at(-1)}` : names.join(' & ')} paid off`, plan: d, done, when, now: nowOf(ds.map((x) => x.id)) });
     }
     for (const p of [25, 50, 75]) {
       const pm = plan.months.find((m) => pctAt(m.debt) >= p);
       if (!pm) continue;
       const hit = checks.find((c) => pctAt(c.actual) >= p);
       const nowHit = pctAt(totalBalanceAt(t)) >= p;
-      out.push({ title: `${p}% paid off`, plan: pm.date, done: nowHit, when: nowHit ? (hit ? hit.date : t) : null });
+      out.push({ title: `${p}% paid off`, plan: pm.date, done: nowHit, when: nowHit ? (hit ? hit.date : t) : null, now: sf?.months.find((m) => pctAt(m.debt) >= p)?.date || null });
     }
-    if (plan.free) out.push({ title: 'Debt-free 🎉', plan: plan.free, done: totalBalanceAt(t) <= 0.004, when: totalBalanceAt(t) <= 0.004 ? t : null, last: true });
-    out.sort((a, b) => a.plan.localeCompare(b.plan) || (a.last ? 1 : 0) - (b.last ? 1 : 0));
+    if (plan.free) out.push({ title: 'Debt-free 🎉', plan: plan.free, done: totalBalanceAt(t) <= 0.004, when: totalBalanceAt(t) <= 0.004 ? t : null, last: true, now: sf?.free || null });
+    const key = (m) => (m.done ? m.when : m.now || m.plan || '9999');
+    out.sort((a, b) => (a.last ? 1 : 0) - (b.last ? 1 : 0) || key(a).localeCompare(key(b)));
     return out;
   }
   function progressRow() {
@@ -3005,7 +3011,7 @@
     const ms = milestones(plan).find((m) => !m.done);
     const diff = last ? round2(last.plan - last.actual) : 0;
     const status = last ? `<span class="${diff >= 0 ? 'good-ink' : 'bad-ink'}"><b>${diff >= 0 ? 'Ahead' : 'Behind'} by ${money0(Math.abs(diff))}</b> on ${fmtDate(last.date).slice(0, 5)}</span>` : next ? `<span>First check ${fmtDate(next.date)} · plan target ${money0(next.debt)}</span>` : '';
-    return `<a class="prog-row" href="#home/progress"><span class="stack" style="gap:2px;flex:1;min-width:0"><b style="font-size:14px">Progress vs plan</b>${status}${ms ? `<span>Next milestone: <b>${esc(ms.title)}</b> · ${monthYear(ms.plan)}</span>` : ''}</span>${NEWCHEV}</a>`;
+    return `<a class="prog-row" href="#home/progress"><span class="stack" style="gap:2px;flex:1;min-width:0"><b style="font-size:14px">Progress vs plan</b>${status}${ms ? `<span>Next milestone: <b>${esc(ms.title)}</b> · ${ms.now ? `expected ${monthYear(ms.now)}` : ms.plan ? `plan ${monthYear(ms.plan)}` : ''}</span>` : ''}</span>${NEWCHEV}</a>`;
   }
 
   function viewProgress() {
@@ -3046,7 +3052,15 @@
     const rows = [...checks].reverse().map((c) => { const d = round2(c.plan - c.actual); return `<li class="pv-row"><span>${fmtDate(c.date).slice(0, 5)}</span><span class="small">${money0(c.plan)}</span><span>${money0(c.actual)}</span><b class="${d >= 0 ? 'good' : 'bad'}">${d >= 0 ? '▲ ahead' : '▼ behind'} ${money0(Math.abs(d))}</b></li>`; }).join('');
     const ms = milestones(plan);
     const nextIdx = ms.findIndex((m) => !m.done);
-    const msHtml = ms.map((m, i) => `<li class="ms-row"><span class="ms-dot${m.done ? ' done' : i === nextIdx ? ' next' : ''}" aria-hidden="true">${m.done ? '✓' : ''}</span><span class="stack" style="gap:1px"><b style="font-size:14px">${esc(m.title)}</b><span class="small" style="font-size:12px">${m.done ? `Done ${monthYear(m.when)}${monthKey(m.when) < monthKey(m.plan) ? ' · early' : ''}` : `Plan ${monthYear(m.plan)}${i === nextIdx ? ' · next' : ''}`}</span></span></li>`).join('');
+    const msWhen = (m) => {
+      if (m.done) return `Done ${monthYear(m.when)}${m.plan && monthKey(m.when) < monthKey(m.plan) ? ' · early' : ''}`;
+      const now = m.now ? `Expected ${monthYear(m.now)}` : 'Expected: over 10 years';
+      if (!m.plan) return `${now} · added after this plan`;
+      const off = m.now ? monthsDiff(monthKey(m.plan), monthKey(m.now)) : null;
+      const tag = off == null ? '' : off > 0 ? ` <span class="bad">· ${off} mo later</span>` : off < 0 ? ` <span class="good">· ${-off} mo early</span>` : ' <span class="good">· on track</span>';
+      return `${now} · plan ${monthYear(m.plan)}${tag}`;
+    };
+    const msHtml = ms.map((m, i) => `<li class="ms-row"><span class="ms-dot${m.done ? ' done' : i === nextIdx ? ' next' : ''}" aria-hidden="true">${m.done ? '✓' : ''}</span><span class="stack" style="gap:1px"><b style="font-size:14px">${esc(m.title)}${i === nextIdx ? ' <span class="small" style="font-size:11px;font-weight:700">· next</span>' : ''}</b><span class="small" style="font-size:12px">${msWhen(m)}</span></span></li>`).join('');
     return head(`Plan saved ${fmtDate(plan.savedAt)} · checked on each 1st`) + `
       <section class="card light" style="gap:6px">${hero}</section>
       <section class="card" style="gap:6px">
@@ -3057,7 +3071,7 @@
         <h2 style="margin-bottom:6px">Each 1st of the month</h2>
         ${rows ? `<div class="pv-row head small"><span>Date</span><span>Plan</span><span>Actual</span><span>Difference</span></div><ul class="plain">${rows}</ul>` : `<span class="small">The first check is on ${next ? fmtDate(next.date) : 'the next 1st'}.</span>`}
       </section>
-      <section class="card" style="gap:0"><h2 style="margin-bottom:6px">Milestones</h2><ul class="plain">${msHtml}</ul></section>
+      <section class="card" style="gap:0" id="milestones"><div class="stack" style="margin-bottom:6px"><h2>Milestones</h2><span class="small">Expected = your current forecast, updated as your balances and Inputs change. Plan = the plan saved ${fmtDate(plan.savedAt)}.</span></div><ul class="plain">${msHtml}</ul></section>
       ${whatIfCard()}
       <div class="tipbox stack" style="gap:8px"><span><b>The plan</b> is the sweep schedule saved on <b>${fmtDate(plan.savedAt)}</b>. It stays fixed so you can measure against it. Start a fresh plan after a big change, like a new debt or a raise.</span><button class="btn2" data-newplan>Start a new plan from today</button></div>`;
   }
