@@ -292,6 +292,14 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 .pv-row { display: grid; grid-template-columns: 52px 1fr 1fr 1.4fr; gap: 6px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .pv-row.head { border-top: 0; padding-top: 0; font-weight: 700; }
 .pv-row > :last-child { text-align: right; }
+.wi-flds { display: grid; grid-template-columns: 1fr 96px; gap: 10px; align-items: end; }
+.wi-flds .fld .pre:last-child { margin-left: 4px; }
+.wi-res { display: flex; flex-direction: column; gap: 3px; padding: 12px; border-radius: 12px; background: rgba(255, 216, 138, .1); border: 1px solid rgba(255, 216, 138, .35); }
+.wi-big { font-size: 22px; font-weight: 900; color: #FFD88A; }
+.wi-row { display: grid; grid-template-columns: 1fr 1.1fr 1fr .8fr; gap: 6px; align-items: center; width: 100%; padding: 9px 4px; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; font-size: 13px; font-weight: 700; text-align: left; cursor: pointer; }
+.wi-row > :nth-child(n+2) { text-align: right; }
+.wi-row.head { cursor: default; border-top: 0; padding-top: 0; font-weight: 700; }
+.wi-row.on { background: rgba(255, 216, 138, .12); border-radius: 8px; }
 .ms-row { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 .ms-dot { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 2px solid rgba(255, 255, 255, .3); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 900; }
 .ms-dot.done { background: var(--good); border-color: var(--good); color: #0E3A22; }

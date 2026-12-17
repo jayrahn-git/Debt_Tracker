@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v28'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v29'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -1894,17 +1894,20 @@
     }
     return out;
   }
-  let sweepCache = null;
-  function sweepForecast() {
+  const sweepCache = {};
+  function sweepForecast(extraMo = 0) {
     const c = state.cash;
     if (c.bank == null || !validDate(c.bankAsOf) || c.reserve == null) return null;
     const key = JSON.stringify([c, state.debts, state.entries, state.categories, state.strategy, todayStr()]);
-    if (sweepCache && sweepCache.key === key) return sweepCache.v;
+    const hit = sweepCache[extraMo];
+    if (hit && hit.key === key) return hit.v;
     const start = c.bankAsOf, reserve = c.reserve, t = todayStr();
     const H = 91; // 13 weeks
     const last = addMonths(start > t ? start : t, 120 + GUARD_MONTHS);
     const flows = {};
     for (const e of forecastEvents(start, last)) flows[e.date] = (flows[e.date] || 0) + e.amount;
+    // What-if: extra take-home pay arrives on each 1st from next month on.
+    if (extraMo > 0) for (let d = nextFirst(start > t ? start : t); d <= last; d = nextFirst(d)) flows[d] = (flows[d] || 0) + extraMo;
     const past = {};
     for (const p of paidOut(start, t < start ? start : t)) (past[p.date] ||= []).push(p);
     const debts = state.debts.filter((d) => isOpen(d, start)).map((d) => { const r = replayDebt(d, start); return { d, apr: d.apr, bal: r.bal, bs: r.bs }; });
@@ -1947,7 +1950,7 @@
     }
     const at = (day) => { let v = series[0][1]; for (const p of series) { if (p[0] > day) break; v = p[1]; } return v; };
     const v = { promos: debts, start, end: addDays(start, H), reserve, series: series.filter((p) => p[0] <= addDays(start, H)), months, free, today: start > t ? series[0][1] : at(t), todayDate: start > t ? start : t };
-    sweepCache = { key, v };
+    sweepCache[extraMo] = { key, v };
     return v;
   }
   function cashTile() {
@@ -3055,9 +3058,82 @@
         ${rows ? `<div class="pv-row head small"><span>Date</span><span>Plan</span><span>Actual</span><span>Difference</span></div><ul class="plain">${rows}</ul>` : `<span class="small">The first check is on ${next ? fmtDate(next.date) : 'the next 1st'}.</span>`}
       </section>
       <section class="card" style="gap:0"><h2 style="margin-bottom:6px">Milestones</h2><ul class="plain">${msHtml}</ul></section>
+      ${whatIfCard()}
       <div class="tipbox stack" style="gap:8px"><span><b>The plan</b> is the sweep schedule saved on <b>${fmtDate(plan.savedAt)}</b>. It stays fixed so you can measure against it. Start a fresh plan after a big change, like a new debt or a raise.</span><button class="btn2" data-newplan>Start a new plan from today</button></div>`;
   }
+  // What if you earned more? Extra yearly income, taxed at an estimated rate, spread evenly over the months
+  // and swept to debt by the same forecast as Home (keeps the reserve, 12-month look-ahead).
+  const WI_STEPS = [10000, 20000, 30000, 50000];
+  const wiTaxPct = () => { const v = Number(state.whatIf?.tax); return Number.isFinite(v) && v >= 0 && v < 100 ? v : 15; };
+  const wiTake = (yr) => round2(yr * (1 - wiTaxPct() / 100) / 12);
+  function wiRun(yr) {
+    const sf = sweepForecast(wiTake(yr));
+    if (!sf) return null;
+    return { yr, mo: wiTake(yr), free: sf.free, months: sf.months, interest: round2(sum(sf.months.filter((m) => !sf.free || m.date <= sf.free).map((m) => m.interest))) };
+  }
+  function whatIfCard() {
+    const base = wiRun(0);
+    const yr = Math.max(0, Number(state.whatIf?.extra) || 0);
+    const head = `<div class="stack"><h2>What if you earned more?</h2><span class="small">Add yearly income to see how much sooner you could be debt-free.</span></div>`;
+    if (!base || !base.months.length) return `<section class="card" id="whatif">${head}<span class="small">Fill in the cash forecast on <a href="#strategy">Forecast</a> first.</span></section>`;
+    const t = todayStr(), now = totalBalanceAt(t);
+    const mo = (r) => (r.free ? monthsDiff(monthKey(t), monthKey(r.free)) : null);
+    const sooner = (r) => (r.free && base.free ? monthsDiff(monthKey(r.free), monthKey(base.free)) : null);
+    const freeTxt = (r) => (r.free ? monthLabel(monthKey(r.free), true) : 'over 10 years');
+    const cur = yr > 0 ? wiRun(yr) : null;
+    const yrs = (n) => (n == null ? '' : n >= 12 ? `${Math.floor(n / 12)} yr${n >= 24 ? 's' : ''}${n % 12 ? ` ${n % 12} mo` : ''}` : `${n} mo`);
+    let result;
+    if (cur) {
+      const s = sooner(cur), saved = round2(base.interest - cur.interest);
+      result = `<div class="wi-res"><span class="lbl">With +${money0(yr)} a year</span><b class="wi-big">Debt-free ${freeTxt(cur)}</b>
+        <span class="small">${s != null ? (s > 0 ? `<b class="good">${s} month${s === 1 ? '' : 's'} sooner</b> than ${freeTxt(base)}` : `Same month as now (${freeTxt(base)})`) : ''}${saved > 0.5 ? ` · about <b class="good">${money0(saved)}</b> less interest` : ''}</span></div>`;
+    } else result = `<div class="wi-res"><span class="lbl">Now</span><b class="wi-big">Debt-free ${freeTxt(base)}</b><span class="small">${base.free ? `${yrs(mo(base))} from now` : ''} · enter an amount above or tap a row below</span></div>`;
+    // chart: debt over time, now vs with the extra income
+    const series = (r) => [[t, now], ...r.months.filter((m) => !r.free || m.date <= r.free).map((m) => [m.date, m.debt])];
+    const a = series(base), b = cur ? series(cur) : null;
+    const endD = a.at(-1)[0], W = 326, L = 44, R = 318, T = 10, B = 132;
+    const d0 = new Date(t + 'T00:00:00').getTime(), d1 = Math.max(d0 + 1, new Date(endD + 'T00:00:00').getTime());
+    const ymax = Math.max(now, ...a.map((p) => p[1])) * 1.04 || 1;
+    const step = ymax > 40000 ? 20000 : ymax > 20000 ? 10000 : ymax > 8000 ? 5000 : 1000;
+    const X = (d) => L + (R - L) * ((new Date(d + 'T00:00:00').getTime() - d0) / (d1 - d0)), Y = (v) => T + (B - T) * (1 - v / ymax);
+    const path = (xs) => 'M' + xs.map((p) => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' L');
+    let grid = '';
+    for (let v = 0; v <= ymax; v += step) grid += `<line x1="${L}" x2="${R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="rgba(255,255,255,.1)"/><text x="${L - 6}" y="${(Y(v) + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#C9D0F0">$${Math.round(v / 1000)}k</text>`;
+    const xt = [[t, 'start'], [endD, 'end']].map(([d, an]) => `<text x="${X(d).toFixed(1)}" y="${B + 15}" text-anchor="${an}" font-size="10" fill="#C9D0F0">${monthLabel(monthKey(d))}</text>`).join('');
+    const endDot = (xs, col) => `<circle cx="${X(xs.at(-1)[0]).toFixed(1)}" cy="${Y(xs.at(-1)[1]).toFixed(1)}" r="4" fill="${col}" stroke="#fff" stroke-width="1.5"/>`;
+    const chart = `<svg viewBox="0 0 ${W} 152" width="100%" role="img" aria-label="${esc(`Debt over time. Now: debt-free ${freeTxt(base)}.${cur ? ` With ${money0(yr)} more a year: debt-free ${freeTxt(cur)}.` : ''}`)}">${grid}
+      <path d="${path(a)}" fill="none" stroke="#C9D0F0" stroke-width="2" stroke-dasharray="5 4"/>${endDot(a, '#C9D0F0')}
+      ${b ? `<path d="${path(b)}" fill="none" stroke="#FFD88A" stroke-width="3" stroke-linejoin="round"/>${endDot(b, '#FFD88A')}` : ''}${xt}</svg>
+      <div class="row small" style="gap:12px;font-size:11px;justify-content:flex-end"><span class="row" style="gap:4px"><span style="width:14px;border-top:2px dashed #C9D0F0"></span>Now</span>${b ? `<span class="row" style="gap:4px"><span style="width:14px;height:3px;background:#FFD88A"></span>+${money0(yr)}/yr</span>` : ''}</div>`;
+    // table: now, the steps and the entered amount
+    const amts = [0, ...WI_STEPS]; if (yr > 0 && !amts.includes(yr)) amts.push(yr);
+    amts.sort((x, y) => x - y);
+    const rows = amts.map((v) => { const r = v === 0 ? base : v === yr ? cur : wiRun(v); const s = sooner(r);
+      return `<button type="button" class="wi-row${v === yr && yr > 0 ? ' on' : ''}" data-wi="${v}"><span>${v ? `+${money0(v)}` : 'Now'}</span><span>${v ? `+${money0(r.mo)}` : '—'}</span><span>${r.free ? monthLabel(monthKey(r.free)) : '10+ yrs'}</span><b class="${s > 0 ? 'good' : ''}">${v === 0 ? '—' : s == null ? '—' : s > 0 ? `${s} mo` : '0 mo'}</b></button>`; }).join('');
+    return `<section class="card" id="whatif" style="gap:10px">${head}
+      <div class="wi-flds"><div class="stack" style="gap:6px"><label for="wi-amt">Additional income per year (before tax)</label>${moneyField('wi-amt', yr ? String(yr) : '', 'Additional income per year')}</div>
+        <div class="stack" style="gap:6px"><label for="wi-tax">Est. tax rate</label><div class="fld"><input id="wi-tax" inputmode="decimal" autocomplete="off" placeholder="15" value="${wiTaxPct()}" aria-label="Estimated tax rate, percent"><span class="pre" aria-hidden="true">%</span></div></div></div>
+        <span class="small">${yr ? `${money0(yr)} − ${wiTaxPct()}% est. tax = ${money0(yr * (1 - wiTaxPct() / 100))} a year → <b>+${money0(wiTake(yr))} a month</b>, received evenly each month and swept to debt on the 1st.` : `Taxed at your estimated rate (${wiTaxPct()}%), then spread evenly over 12 months.`}</span>
+      ${result}
+      ${chart}
+      <div><div class="wi-row head small"><span>Extra / yr</span><span>Take-home / mo</span><span>Debt-free</span><span>Sooner</span></div>${rows}</div>
+      <span class="small">Compared with your current forecast (same as Home’s sweeps: keeps your reserve, looks 12 months ahead). Tap a row to try it. This doesn’t change your plan.</span>
+    </section>`;
+  }
   function bindProgress() {
+    const wi = app.querySelector('#wi-amt');
+    const setWi = (v) => { const n = Math.max(0, Math.round(Number(String(v).replace(/[^0-9.]/g, '')) || 0)); state.whatIf = { ...state.whatIf, extra: n }; save(); render(true); };
+    if (wi) { wi.onchange = () => setWi(wi.value); wi.onkeydown = (e) => { if (e.key === 'Enter') wi.blur(); }; }
+    const wt = app.querySelector('#wi-tax');
+    if (wt) {
+      wt.onchange = () => {
+        const raw = String(wt.value).replace(/[^0-9.]/g, ''), n = raw === '' ? 15 : Number(raw);
+        if (!Number.isFinite(n) || n >= 100) { toast('Enter a tax rate from 0 to 99%'); wt.value = wiTaxPct(); return; }
+        state.whatIf = { ...state.whatIf, tax: round2(n) }; save(); render(true);
+      };
+      wt.onkeydown = (e) => { if (e.key === 'Enter') wt.blur(); };
+    }
+    app.querySelectorAll('[data-wi]').forEach((b) => { b.onclick = () => setWi(b.dataset.wi); });
     app.querySelector('[data-newplan]')?.addEventListener('click', async () => {
       const p = makePlan();
       if (!p) return toast('Fill in the cash forecast on Forecast first');
