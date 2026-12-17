@@ -3,7 +3,7 @@
    All data lives in this browser's localStorage under STORE_KEY. */
 (() => {
   const STORE_KEY = 'debtPaydown.v1';
-  const APP_VERSION = 'v32'; // keep in step with VERSION in sw.js
+  const APP_VERSION = 'v33'; // keep in step with VERSION in sw.js
   let onSaved = null; // set by sync: called after every save
   const BACKUP_REMINDER_DAYS = 14;
   const MATERIALITY = 0.05;
@@ -981,13 +981,27 @@
     const recent = state.entries.filter((e) => e.type !== 'payment').sort(byNewest).slice(0, 6);
     const rr = runRates();
     const net = recurringMonthly('income') - recurringMonthly('expense');
-    const recRows = recs.map((c, i) => {
+    const recRow = (c) => {
       const nx = nextOcc(c);
       return `<li><button class="rec-row" data-editcat="${c.id}" aria-label="Edit ${esc(c.name)}, ${esc(groupName(c.groupId))}">
-        <span class="stack" style="gap:3px;min-width:0"><b style="font-size:15px">${esc(c.name)}</b><span class="small">${esc(groupName(c.groupId))}</span><span class="row" style="gap:5px;flex-wrap:wrap;margin-top:2px">${pills(c)}</span></span>
+        <span class="stack" style="gap:3px;min-width:0"><b style="font-size:15px">${esc(c.name)}</b><span class="row" style="gap:5px;flex-wrap:wrap;margin-top:2px">${pills(c)}</span></span>
         <span class="stack r" style="gap:3px;align-items:flex-end"><b style="font-size:15px" class="${c.type === 'income' ? 'good' : ''}">${c.type === 'income' ? '+' : '−'}${money(c.amount)}</b><span class="small" style="font-size:11px">${scheduleText(c)}<br>${nx ? `Next ${fmtDate(nx).slice(0, 5)}` : 'Ended'}</span></span>
         ${CHEV}</button></li>`;
+    };
+    // Collapsible Category groups, in the same order as before (income first, then by Category name).
+    const shut = new Set(Array.isArray(state.inpCollapsed) ? state.inpCollapsed : []);
+    const grps = [];
+    for (const c of recs) { const k = c.groupId || 'none'; let g = grps.find((x) => x.k === k); if (!g) grps.push(g = { k, items: [] }); g.items.push(c); }
+    const recRows = grps.map((g) => {
+      const open = !shut.has(g.k);
+      const mo = round2(sum(g.items.map((c) => (c.type === 'income' ? 1 : -1) * perMonth(c))));
+      return `<li class="rg${open ? ' open' : ''}"><button type="button" class="rg-head" data-rg="${esc(g.k)}" aria-expanded="${open}">
+          <svg class="rg-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          <span class="stack" style="gap:1px;min-width:0"><b>${esc(g.k === 'none' ? 'Uncategorized' : groupName(g.k))}</b><span class="small" style="font-size:11px">${g.items.length} item${g.items.length === 1 ? '' : 's'}</span></span>
+          <span class="stack r" style="gap:1px;align-items:flex-end"><b class="${mo >= 0 ? 'good' : ''}">${mo >= 0 ? '+' : '−'}${money0(Math.abs(mo))}</b><span class="small" style="font-size:11px">per month</span></span>
+        </button>${open ? `<ul class="rg-items">${g.items.map(recRow).join('')}</ul>` : ''}</li>`;
     }).join('');
+    const allShut = grps.length && grps.every((g) => shut.has(g.k)), allOpen = grps.every((g) => !shut.has(g.k));
     const onceCard = (c) => {
       const avg = rr?.avg[c.id];
       const note = 'Future-dated postings count in the cash forecast on their date';
@@ -1004,9 +1018,9 @@
       ${subnav('inputs', INP_TABS)}
       ${paneOpen('inputs', INP_TABS, 'recurring')}
       <section class="card" style="gap:2px" id="recurring">
-        <div class="between" style="align-items:baseline;margin-bottom:6px"><h2>Recurring</h2><span class="small">tap to edit</span></div>
+        <div class="between" style="align-items:center;margin-bottom:6px"><h2>Recurring</h2>${recs.length ? `<span class="row" style="gap:6px"><button type="button" class="rg-all" data-rgall="0"${allOpen ? ' disabled' : ''}>Expand all</button><button type="button" class="rg-all" data-rgall="1"${allShut ? ' disabled' : ''}>Collapse all</button></span>` : ''}</div>
         <span class="small" style="margin-bottom:4px">No posting needed. These amounts are used everywhere: Home averages, payoff timeline and the cash forecast on the Forecast tab.</span>
-        ${recs.length ? '<span class="small" style="font-size:11px;margin-bottom:4px">Sorted: income before expenses · by category</span>' : ''}
+        ${recs.length ? '<span class="small" style="font-size:11px;margin-bottom:4px">Grouped by category, income first · tap a category to open or close it · tap an item to edit</span>' : ''}
         ${recs.length ? `<ul style="list-style:none;margin:0;padding:0">${recRows}</ul>
         <div class="between" style="padding:10px 12px;margin-top:6px;border-radius:12px;background:var(--field);font-size:13px"><span style="color:var(--muted)">Net recurring per month</span><b style="font-size:15px">${net >= 0 ? '+' : '−'}${money0(Math.abs(net))}</b></div>`
         : '<p class="small" style="margin:6px 0 0">No recurring items yet. Add one below with <b>Recurring</b> selected (e.g. Salary every 2 weeks, or House Rent monthly), or tap ⟩ on a one-time card to switch it.</p>'}
@@ -1051,6 +1065,12 @@
       if (save()) { toast(`Recorded ${money(amt)} for ${cat.name}`); render(true); }
     });
     app.querySelectorAll('[data-editcat]').forEach((b) => b.onclick = () => openCatSheet(b.dataset.editcat));
+    const setShut = (keys) => { state.inpCollapsed = [...new Set(keys)]; save(); render(true); };
+    app.querySelectorAll('[data-rg]').forEach((b) => b.onclick = () => {
+      const cur = Array.isArray(state.inpCollapsed) ? state.inpCollapsed : [], k = b.dataset.rg;
+      setShut(cur.includes(k) ? cur.filter((x) => x !== k) : [...cur, k]);
+    });
+    app.querySelectorAll('[data-rgall]').forEach((b) => b.onclick = () => setShut(b.dataset.rgall === '1' ? [...app.querySelectorAll('[data-rg]')].map((x) => x.dataset.rg) : []));
     const formEl = app.querySelector('[data-ncform]');
     const noteEl = app.querySelector('[data-ncnote]');
     const redraw = () => { formEl.innerHTML = catFields('nc', ncForm, true); noteEl.textContent = ncNote(ncForm); bindCatFields(formEl, ncForm, redraw); };
